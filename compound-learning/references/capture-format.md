@@ -21,7 +21,7 @@ Keep it concise. Link to source artifacts by path instead of copying long excerp
 ## Field Guidance
 
 - **Track**: `bug` or `knowledge`, one line.
-- **Evidence**: paths to state files, test or validation output, review artifacts, and relevant diffs. Every claim elsewhere in the file must trace to an entry here.
+- **Evidence**: paths to available task artifacts, test or validation output, review artifacts, and relevant diffs. Every claim elsewhere in the file must trace to an entry here; no fixed task artifact is required.
 - **What Did Not Work**: failed approaches with the reason each failed. This section prevents the next agent from retrying dead ends — do not leave it empty when failures occurred.
 - **Future Search Terms**: terms a future agent is likely to search when facing the same issue — concrete command names, file paths, error codes, API names, module names, domain terms, and symptom phrases. Avoid generic terms such as "bug", "fix", "error", "issue", or "broken" unless paired with a concrete identifier.
 - **Solution Doc Decision**: exactly one of `promote`, `update_existing`, `skip`, plus one sentence explaining the choice.

@@ -24,4 +24,7 @@ Stop asking once the remaining answers would not change scope, acceptance
 criteria, or task boundaries.
 
 Do not act until the user confirms the shared understanding. This skill writes no
-files. When the plan should outlive this conversation, hand off to `to-spec`.
+files. When the plan should outlive this conversation, offer to hand off to
+`to-spec`. Invoke it only when the user explicitly asks to create or publish a
+spec, PRD, or design document; otherwise stop after reporting the shared
+understanding.

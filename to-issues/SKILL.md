@@ -61,7 +61,7 @@ Iterate until the user approves the breakdown.
 
 Read [the tracker configuration](references/tracker-config.md), then read `.scratch/.tracker` when it exists. Never infer a tracker from the git remote.
 
-- **Credentials in the configuration** → stop without writing anything. Name the unsafe key only; never print its value.
+- **Credentials in the configuration** → stop without persisting or publishing anything. Name the unsafe key only; never print its value.
 - **Missing configuration** → select local Markdown. The approval preview must say it will also create `.scratch/.tracker` with `provider: local`.
 - **`provider: local`** → select local Markdown.
 - **Valid `github`, `gitlab`, or `jira` configuration** → use its exact `target` only when the matching tool is available and authenticated.
@@ -69,18 +69,18 @@ Read [the tracker configuration](references/tracker-config.md), then read `.scra
 
 Before selecting local Markdown, verify that `.scratch/.tracker` and `.scratch/<feature-slug>/issues/` can be tracked by Git. If either path is ignored, stop and explain that the team cannot share the tickets until the ignore rule changes.
 
-### 6. Confirm the write
+### 6. Confirm publication
 
 Show the selected provider and destination, parent issue when one exists, ticket count, titles, and dependency order. If local Markdown is a fallback, show the reason and the `.scratch/<feature-slug>/issues/` path.
 
-Get the user's approval before the first configuration write, local ticket write, or remote publication. Approval of the breakdown in step 4 does not approve this write. If the user does not approve, stop without writing anything.
+Get the user's approval before the first local file or configuration write, or any remote publication. Approval of the breakdown in step 4 does not approve either state change. If the user does not approve, stop without persisting or publishing anything.
 
 ### 7. Publish the issues
 
 - **Local Markdown** → when the configuration was missing, first write `.scratch/.tracker` with only `provider: local`. Then write one file per ticket under `.scratch/<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01` in dependency order. Each file's "Blocked by" lists the numbers/titles it depends on. Use the per-ticket file template below — one ticket per file, never a combined file.
 - **Remote tracker** → publish one issue per ticket in dependency order so later blocking edges can use real identifiers. Use native parent and blocking relationships when the selected tool supports them; otherwise keep those references in the issue body. Apply `ready-label` only when the configuration contains it; never assume or create a label.
 
-If a write or publication fails, stop and report what was created plus the failure. After any remote ticket exists, never create local copies as a fallback.
+If persistence or publication fails, stop and report what was created plus the failure. After any remote ticket exists, never persist local copies as a fallback.
 
 Work the **frontier**: any ticket whose blockers are all done. For a purely linear chain that means top to bottom.
 

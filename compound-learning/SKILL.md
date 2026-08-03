@@ -9,13 +9,13 @@ Capture reusable learning after evidence exists. The goal is not archiving; it i
 
 ## Outputs
 
-- Task-scoped capture: `_workspace/<task-name>/compound-learning.md`, next to the task's state files.
+- Task-scoped capture: `_workspace/<task-name>/compound-learning.md`, alongside any other task artifacts when a task workspace exists.
 - Durable knowledge: `docs/solutions/<category>/<slug>.md`, only when the guidance is verified and reusable beyond the current task.
 - No task workspace: present the capture in the final response; the only file written is a solution doc, and only when the learning qualifies as durable.
 
 ## Workflow
 
-1. Gather evidence: the task's state files (`task.md` and, when present, `implementation.md` and `walkthrough.md`), test or validation output, review artifacts, changed files, and the current conversation. Reference sources by path; do not copy long excerpts.
+1. Gather available evidence: task workspace artifacts when present, test or validation output, review artifacts, changed files, and the current conversation. Reference sources by path; do not copy long excerpts or require fixed artifact filenames.
 2. Apply the Capture Decision. If skip, state the reason in one sentence and stop.
 3. Classify the learning as bug track or knowledge track.
 4. If `docs/solutions/` exists, search it for overlap; prefer updating a close match over creating a near-duplicate.
@@ -60,7 +60,7 @@ When the learning demands follow-up work, hand off instead of expanding scope. P
 Compound learning is complete when the capture was skipped with a one-sentence reason, or when all of the following hold:
 
 - the learning is classified as bug track or knowledge track
-- every claim is backed by listed evidence (a state file, test output, review artifact, or diff path, or a specific conversation reference)
+- every claim is backed by listed evidence (a task artifact, test output, review artifact, diff path, or specific conversation reference)
 - reusable guidance is explicit enough to act on without re-reading the original task
 - overlap with existing `docs/solutions/` has been checked when the store exists
 - `_workspace/<task-name>/compound-learning.md` is written when a task workspace exists
