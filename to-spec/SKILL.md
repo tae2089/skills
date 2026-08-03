@@ -1,6 +1,6 @@
 ---
 name: to-spec
-description: Turn the current conversation into a spec and publish it to the issue tracker configured in `.scratch/.tracker` — no interview, just synthesis of what you've already discussed. Writes the spec only; `to-issues` breaks it into tickets.
+description: Turn the current conversation into a spec and publish it to the issue tracker configured in `.scratch/.tracker` — no interview, just synthesis of what you've already discussed. Produces the spec only; `to-issues` breaks it into tickets.
 disable-model-invocation: true
 ---
 
@@ -18,13 +18,13 @@ Adapted from Matt Pocock's `to-spec` skill in `mattpocock/skills`.
 
 Check with the user that these seams match their expectations.
 
-3. Write the spec using the template below. The spec is one document — do not split it into a work breakdown here. That is `to-issues`' job.
+3. Draft the complete spec in memory using the template below. Do not create or modify any local file or remote object yet. The spec is one document — do not split it into a work breakdown here. That is `to-issues`' job.
 
-4. Select the publication destination, then get approval before writing anything.
+4. Select the publication destination, then get approval before persisting or publishing anything.
 
 Read [the tracker configuration](../to-issues/references/tracker-config.md), then read `.scratch/.tracker` when it exists.
 
-- **Credentials in the configuration** → stop without writing anything. Name the unsafe key only; never print its value.
+- **Credentials in the configuration** → stop without persisting or publishing anything. Name the unsafe key only; never print its value.
 - **Missing configuration** → publish locally. The approval preview must say it will also create `.scratch/.tracker` with `provider: local`.
 - **`provider: local`** → publish locally.
 - **Valid `github`, `gitlab`, or `jira` configuration** → use its exact `target`, and only when the matching tool is available and already authenticated.
@@ -33,7 +33,7 @@ Read [the tracker configuration](../to-issues/references/tracker-config.md), the
 
 Show the provider and every object you will create, so nothing team-visible appears unannounced. For Jira with Confluence that is the seed page when one is missing, the spec page and the page it goes under, and the Jira project plus the issue type — the project's default standard type, never an epic. Otherwise it is the destination and the spec title. Always show the label you will apply, and the reason when local is a fallback.
 
-Get the user's approval before the first configuration write or publication — the seam check in step 2 does not approve this write. If the user does not approve, stop without writing anything.
+Get the user's approval before the first local file or configuration write, or any remote publication. Drafting in memory and the seam check in step 2 do not approve either state change. If the user does not approve, stop without persisting or publishing anything.
 
 5. Publish the spec.
 
@@ -43,11 +43,11 @@ Get the user's approval before the first configuration write or publication — 
 
 Apply the configured `ready-label` — on a remote issue as the tracker's own label, on a Confluence page as a page label when the connected tool supports one, in `spec.md` as a `**Status:** <ready-label>` line under the title. With no `ready-label` key, apply no label and no status line. Never create a label that does not exist, and no further triage is needed.
 
-Before publishing locally in a Git repository, check that neither `.scratch/.tracker` nor `.scratch/<feature-slug>/spec.md` is ignored. If either is, stop before writing and explain that the team cannot share the spec until the ignore rule changes.
+Before publishing locally in a Git repository, check that neither `.scratch/.tracker` nor `.scratch/<feature-slug>/spec.md` is ignored. If either is, stop before persisting anything and explain that the team cannot share the spec until the ignore rule changes.
 
 `<feature-slug>` is the same slug `to-issues` uses, so the spec and its tickets share one folder — `.scratch/<feature-slug>/spec.md` beside `.scratch/<feature-slug>/issues/`.
 
-If a publication fails, stop and report what was created plus the failure. Once a remote issue exists, never write a local copy as a fallback.
+If a publication fails, stop and report what was created plus the failure. Once a remote issue exists, never persist a local copy as a fallback.
 
 6. Report where the spec landed. Stop there. Hand the spec to `to-issues` only when the user explicitly asks for the work breakdown.
 
