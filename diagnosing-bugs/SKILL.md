@@ -5,13 +5,13 @@ description: Disciplined diagnosis loop for hard bugs, regressions, flaky behavi
 
 # Diagnosing Bugs
 
-Use this skill to debug from evidence instead of vibes. Build a tight feedback loop first, then reproduce, minimize, hypothesize, instrument, fix, and regression-test.
+Use this skill to debug from evidence instead of vibes. Build a tight feedback loop first, then reproduce, minimize, hypothesize, instrument, capture regression Red, fix, and verify Green.
 
 Adapted from Matt Pocock's `diagnosing-bugs` skill in `mattpocock/skills` at commit `5d78bd0903420f97c791f834201e550c765699f8`.
 
 ## Core Rule
 
-Do not start by changing code. First create or identify a feedback loop that can catch the user's exact symptom.
+Do not start by changing production behavior. First create or identify a feedback loop that can catch the user's exact symptom.
 
 A usable loop is:
 
@@ -30,9 +30,11 @@ If no loop can be built, stop and report what was tried. Ask for missing reprodu
 3. Minimize the repro until only load-bearing steps, inputs, config, or data remain.
 4. Write 3-5 ranked hypotheses before testing any one of them.
 5. Instrument one hypothesis at a time.
-6. Fix the confirmed cause with the smallest change that preserves contracts.
-7. Add or keep a regression check at the correct seam.
-8. Clean up debug artifacts and rerun the original loop.
+6. Confirm the cause with evidence from the minimized repro.
+7. Before changing production behavior, turn the minimized repro into the smallest failing automated regression test at the correct seam and observe the expected failure. If no correct automated seam exists, record that architecture finding and retain the diagnostic loop as Red.
+8. Fix the confirmed cause with the smallest change that preserves contracts.
+9. Run the regression test when present and always rerun the original feedback loop.
+10. Clean up debug artifacts and report the verification result.
 
 ## Feedback Loop Options
 
@@ -64,18 +66,19 @@ For performance regressions, measure before fixing. Establish a baseline with a 
 
 ## Regression Check
 
-Turn the minimized repro into a regression test when there is a correct seam.
+Before changing production behavior, turn the minimized repro into a failing automated regression test when there is a correct seam. Run it and observe the expected failure so the test is proven red-capable before the fix.
 
 A correct seam exercises the bug pattern as it happens in real use. Avoid false confidence from tests that only cover an internal helper when the failure requires a caller chain, state sequence, or integration boundary.
 
-If no correct seam exists, document that as an architecture finding and recommend follow-up design work after the fix.
+If no correct automated seam exists, retain the original diagnostic loop as Red, document why automation would test the wrong behavior or layer, and record the missing seam as an architecture finding. This is an exception, not a shortcut around regression coverage.
 
 ## Done Criteria
 
 Before claiming the bug is fixed:
 
+- Report the observed pre-fix Red and post-fix Green from the same regression check or diagnostic loop.
 - Re-run the original feedback loop and report the result.
-- Run the regression check, or state why no correct seam exists.
+- Confirm the regression test failed before the fix and passes after it, or state why no correct automated seam exists.
 - Remove temporary `[DEBUG-...]` logs and throwaway debugging code.
 - Explain the confirmed root cause and why the fix addresses it.
 - State any remaining verification gaps honestly.
