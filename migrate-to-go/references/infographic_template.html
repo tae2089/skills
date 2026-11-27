@@ -1042,6 +1042,7 @@
         const beforeScoreText = hasBefore ? `${item.before_score}/100 (${item.before_grade})` : 'Not measured';
         const afterScoreText = hasAfter ? `${item.after_score}/100 (${item.after_grade})` : 'Not measured';
         const barWidth = hasAfter ? item.after_score : 0;
+        const badgeIsGood = hasAfter && (hasBefore ? item.after_score >= item.before_score : item.after_score >= 75);
 
         const card = document.createElement('div');
         card.className = "score-item";
@@ -1049,7 +1050,7 @@
           <div>
             <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:8px;">
               <span style="font-size:12.5px; font-weight:700;">${escapeHtml(item.icon || '📊')} ${escapeHtml(item.title)}</span>
-              <span class="badge ${hasAfter && (!hasBefore || item.after_score >= item.before_score) ? 'badge-success' : 'badge-warning'}">${escapeHtml(item.delta_badge)}</span>
+              <span class="badge ${badgeIsGood ? 'badge-success' : 'badge-warning'}">${escapeHtml(item.delta_badge)}</span>
             </div>
             <div style="display:flex; align-items:center; justify-content:space-between; background:var(--bg-surface); border:1px solid var(--border-color); border-radius:9px; padding:8px 10px; margin-bottom:8px;">
               <div>
@@ -1267,10 +1268,9 @@
       } else {
         document.getElementById('ch5-pgo-badge').textContent = 'No Benchmarks Logged';
       }
-      const barBase = benches.find(x => x.stage === 'legacy_baseline') || benches[0];
-      const firstBenchMs = barBase ? Math.max(0.001, barBase.wall_time_ms) : 1.0;
+      const maxBenchMs = Math.max(0.001, ...benches.map(x => Number(x.wall_time_ms) || 0));
       benches.forEach((b, idx) => {
-        const timeRatioPct = Math.min(100, Math.max(10, Math.round((b.wall_time_ms / firstBenchMs) * 100)));
+        const timeRatioPct = Math.min(100, Math.max(10, Math.round((b.wall_time_ms / maxBenchMs) * 100)));
         const isFinal = idx === benches.length - 1;
         const barCol = idx === 0 ? 'var(--text-muted)' : (isFinal ? 'var(--accent-success)' : 'var(--accent-primary)');
         const row = document.createElement('div');

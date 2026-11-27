@@ -111,7 +111,7 @@ Follow the recipes in [references/workflow_and_telemetry_guide.md](references/wo
 
 1. Run `telemetry.py scan-codebase --phase after` on the Go module root with `--coverage-pct`, `--lint-warnings`, and `--race-failures`.
 2. Log a before/after code spotlight with `log-spotlight`. Write first-person chapters with `set-story`.
-3. End the `pgo_bench` bucket and render the report:
+3. Render the report (this closes the active time bucket automatically):
 
    ```bash
    python3 "{skill_dir}/scripts/telemetry.py" render-infographic \

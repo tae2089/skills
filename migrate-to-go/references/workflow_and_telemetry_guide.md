@@ -229,8 +229,10 @@ Commit `default.pgo` with the source so CI builds stay reproducible.
 
    ```bash
    T scan-codebase --telemetry "$L" --phase after --dir "{go_module_root}" \
-     --coverage-pct {final_coverage} --lint-warnings 0 --race-failures 0
+     --coverage-pct {final_coverage} --lint-warnings {final_lint_warnings} --race-failures {final_race_failures}
    ```
+
+   Omit `--coverage-pct`, `--lint-warnings`, or `--race-failures` to keep the values from the latest `log-test-run`.
 
 2. Log one before/after code spotlight that shows the clearest improvement:
 
@@ -254,10 +256,9 @@ Commit `default.pgo` with the source so CI builds stay reproducible.
      --ch5-narrative "{4-stage speedup from baseline to PGO}"
    ```
 
-4. End the bucket and render:
+4. Render the infographic (`render-infographic` closes whichever time bucket is active):
 
    ```bash
-   T end-bucket --telemetry "$L" --bucket pgo_bench
    T render-infographic --telemetry "$L" \
      --out "{output_dir}/migration_infographic.html" \
      --scope-summary "{short_summary_of_ported_packages}"

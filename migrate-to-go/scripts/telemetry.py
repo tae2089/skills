@@ -282,6 +282,9 @@ def cmd_end_bucket(args: argparse.Namespace) -> None:
 
 
 _STRING_LITERAL = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`[^`]*`')
+_BACKTICK_SCAN = re.compile(
+    r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`[^`]*`|//|(`)'
+)
 _EXAMPLE_OUTPUT = re.compile(r"^\s*//\s*(?:unordered\s+)?output:", re.IGNORECASE)
 
 
@@ -485,26 +488,22 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
               unsafe_usages += 1
             continue
         else:
-          if (
-              stripped.startswith("//")
-              or stripped.startswith("#")
-              or (
-                  fpath.suffix.lower() in {".f", ".f90", ".f95", ".for"}
-                  and stripped.startswith("!")
-              )
-          ):
+          if stripped.startswith(comment_marker):
             file_comment += 1
             continue
 
         # Count code line. A trailing comment does not make it a comment line:
         # "//" also appears in URLs and Python floor division.
         file_code += 1
+        code_source = stripped
         if tracks_backticks:
-          no_quotes = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', "", stripped)
-          if no_quotes.count("`") % 2 == 1:
-            in_backtick = True
-        # An unclosed backtick opens a string: only the text before it is code.
-        code_source = stripped[: stripped.rfind("`")] if in_backtick else stripped
+          for m in _BACKTICK_SCAN.finditer(stripped):
+            if m.group(0) == "//":
+              break
+            if m.group(1):
+              in_backtick = True
+              code_source = stripped[: m.start()]
+              break
         code_text = code_only(code_source, comment_marker)
 
         # Nesting depth estimation
@@ -692,12 +691,13 @@ def cmd_log_test_run(args: argparse.Namespace) -> None:
   runs.sort(key=lambda r: r["iteration"])
   data["test_iterations"] = runs
   after_c = data.setdefault("census", {}).setdefault("after", {})
-  if cov_val is not None:
-    after_c["coverage_pct"] = cov_val
-  if lint_val is not None:
-    after_c["lint_warnings"] = lint_val
-  if race_val is not None:
-    after_c["race_failures"] = race_val
+  latest = runs[-1]
+  if latest.get("coverage_pct") is not None:
+    after_c["coverage_pct"] = latest["coverage_pct"]
+  if latest.get("lint_warnings") is not None:
+    after_c["lint_warnings"] = latest["lint_warnings"]
+  if latest.get("race_failures") is not None:
+    after_c["race_failures"] = latest["race_failures"]
   save_telemetry(path, data)
   print(
       f"[telemetry] Logged test iteration #{args.iteration}:"
