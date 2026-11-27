@@ -1128,11 +1128,15 @@
       const docBeforePct = beforeCensus.comment_pct;
       const docAfterPct = afterCensus.comment_pct;
       if (docBeforePct !== null && docBeforePct !== undefined && docAfterPct !== null && docAfterPct !== undefined) {
-        const docIncreasePct = docBeforePct > 0 ? Math.round(((docAfterPct - docBeforePct) / docBeforePct) * 100) : 0;
         const docTestsVal = (afterCensus.doc_tests !== null && afterCensus.doc_tests !== undefined) ? afterCensus.doc_tests : null;
-        document.getElementById('ch2-doc-delta').textContent = docIncreasePct >= 0
-          ? `+${docIncreasePct}% More Docs`
-          : (docTestsVal !== null ? `${docTestsVal} Examples` : `${docAfterPct}% Docs`);
+        if (docBeforePct > 0) {
+          const docIncreasePct = Math.round(((docAfterPct - docBeforePct) / docBeforePct) * 100);
+          document.getElementById('ch2-doc-delta').textContent = docIncreasePct >= 0
+            ? `+${docIncreasePct}% Docs`
+            : `${docIncreasePct}% Docs`;
+        } else {
+          document.getElementById('ch2-doc-delta').textContent = `${docAfterPct}% Docs`;
+        }
         const beforeLinesPart = (beforeCensus.comment_loc !== null && beforeCensus.comment_loc !== undefined) ? ` (${beforeCensus.comment_loc} lines)` : '';
         const afterLinesPart = (afterCensus.comment_loc !== null && afterCensus.comment_loc !== undefined)
           ? ` (${afterCensus.comment_loc} lines${docTestsVal !== null ? ` • ${docTestsVal} Examples` : ''})`
@@ -1171,11 +1175,15 @@
       const depthBefore = beforeCensus.max_nesting_depth;
       const depthAfter = afterCensus.max_nesting_depth;
       if (fnBefore !== null && fnBefore !== undefined && fnAfter !== null && fnAfter !== undefined) {
-        const fnDropPct = fnBefore > 0 ? Math.round(((fnBefore - fnAfter) / fnBefore) * 100) : 0;
         const hasDepth = depthBefore !== null && depthBefore !== undefined && depthAfter !== null && depthAfter !== undefined;
-        document.getElementById('ch2-simplicity-delta').textContent = fnDropPct >= 0
-          ? `-${fnDropPct}% Fn Complexity`
-          : (hasDepth ? `Depth ${depthBefore} → ${depthAfter}` : `${fnAfter} LOC/fn`);
+        if (fnBefore > 0) {
+          const fnDropPct = Math.round(((fnBefore - fnAfter) / fnBefore) * 100);
+          document.getElementById('ch2-simplicity-delta').textContent = fnDropPct >= 0
+            ? `-${fnDropPct}% Fn Size`
+            : `+${Math.abs(fnDropPct)}% Fn Size`;
+        } else {
+          document.getElementById('ch2-simplicity-delta').textContent = `${fnAfter} LOC/fn`;
+        }
         document.getElementById('ch2-simp-before').textContent = `${fnBefore} LOC/fn${depthBefore !== null && depthBefore !== undefined ? ` • depth ${depthBefore}` : ''}`;
         document.getElementById('ch2-simp-after').textContent = `${fnAfter} LOC/fn${depthAfter !== null && depthAfter !== undefined ? ` • depth ${depthAfter}` : ''}`;
         const maxFn = Math.max(fnBefore, fnAfter, 1);
