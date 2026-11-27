@@ -60,8 +60,8 @@ Resolve these parameters:
 | Legacy language | `{legacy_language}` | Extensions and build files (`pyproject.toml`, `requirements.txt`, `pom.xml`, `build.gradle(.kts)`, `package.json`, `tsconfig.json`, `CMakeLists.txt`, `Makefile`) |
 | Baseline command | `{baseline_run_command}` | `README.md`, CI workflows, `Makefile`, package scripts |
 | Skill directory | `{skill_dir}` | Directory that holds this `SKILL.md` |
-| Workspace | `{workspace_dir}` | `migration/` in the legacy repository root unless the user names one; holds `migration_telemetry.json` and `blueprint.md` |
-| Go module root | `{go_module_root}` | Directory with `go.mod`; `go/` in the legacy repository root unless the user names one |
+| Workspace | `{workspace_dir}` | `migration/` in the target module/project root (or repository root for single-project repos) unless the user names one; holds `migration_telemetry.json` and `blueprint.md` |
+| Go module root | `{go_module_root}` | Directory with `go.mod`; `go/` in the target module/project root (or repository root for single-project repos) unless the user names one |
 | Report output | `{output_dir}` | Same as `{workspace_dir}` unless the user names one |
 
 1. **Clone** (GitHub URL only): `git clone {github_url} ./{repo_name}` inside the current working directory, or another location the user names.
