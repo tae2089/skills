@@ -108,6 +108,64 @@ class TestAnalyzeDirectory(unittest.TestCase):
       self.assertFalse(stats["unsafe_free"])
       self.assertEqual(stats["max_nesting_depth"], 1)
 
+  def _scan(self, files: dict, is_go: bool) -> dict:
+    with tempfile.TemporaryDirectory() as d:
+      root = pathlib.Path(d)
+      for name, text in files.items():
+        (root / name).write_text(text, encoding="utf-8")
+      return telemetry.analyze_directory(root, is_go=is_go)
+
+  def test_hash_comment_languages_do_not_open_block_comments(self) -> None:
+    stats = self._scan(
+        {"a.py": "x = 1\n/* not a comment\ny = eval('1')\n"}, is_go=False
+    )
+    self.assertEqual(stats["code_loc"], 3)
+    self.assertEqual(stats["comment_loc"], 0)
+    self.assertEqual(stats["hazards_count"], 1)
+
+  def test_ts_escaped_backtick_does_not_close_template_literal(self) -> None:
+    stats = self._scan(
+        {"a.ts": "const s = `a \\` b\neval(x)\n`;\nconst t = 1;\n"},
+        is_go=False,
+    )
+    self.assertEqual(stats["hazards_count"], 0)
+
+  def test_ts_escaped_backtick_in_single_line_literal_stays_closed(self) -> None:
+    stats = self._scan(
+        {"a.ts": "const s = `a \\` b`;\nconst t = eval(x);\n"}, is_go=False
+    )
+    self.assertEqual(stats["hazards_count"], 1)
+
+  def test_go_unsafe_identifier_without_import_is_not_counted(self) -> None:
+    stats = self._scan(
+        {"a.go": "package main\nfunc f(unsafe T) { _ = unsafe.Field }\n"},
+        is_go=True,
+    )
+    self.assertEqual(stats["unsafe_usages"], 0)
+
+  def test_go_unsafe_counted_after_grouped_import(self) -> None:
+    stats = self._scan(
+        {"a.go": 'package main\nimport (\n\t"fmt"\n\t"unsafe"\n)\n'
+                 "func f() { _ = unsafe.Pointer(nil); fmt.Println() }\n"},
+        is_go=True,
+    )
+    self.assertEqual(stats["unsafe_usages"], 1)
+
+  def test_go_unsafe_string_outside_import_does_not_enable_alias(self) -> None:
+    stats = self._scan(
+        {"a.go": 'package main\nvar names = []string{\n\t"unsafe",\n}\n'
+                 'var s = []string{\n"unsafe"\n}\n'
+                 "func f(unsafe T) { _ = unsafe.Field }\n"},
+        is_go=True,
+    )
+    self.assertEqual(stats["unsafe_usages"], 0)
+
+  def test_python_eval_method_call_is_not_hazard(self) -> None:
+    stats = self._scan(
+        {"a.py": "model.eval()\nsession.exec(q)\nexec(code)\n"}, is_go=False
+    )
+    self.assertEqual(stats["hazards_count"], 1)
+
   def test_max_nesting_depth_cap_is_symmetric(self) -> None:
     with tempfile.TemporaryDirectory() as d:
       root = pathlib.Path(d)

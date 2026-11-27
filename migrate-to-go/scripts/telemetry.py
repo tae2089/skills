@@ -285,6 +285,11 @@ _STRING_LITERAL = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`[^`]*`')
 _BACKTICK_SCAN = re.compile(
     r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`[^`]*`|//|(`)'
 )
+# JS/TS template literals honor backslash escapes; Go raw strings do not.
+_BACKTICK_SCAN_TS = re.compile(
+    r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`(?:\\.|[^`\\])*`|//|(`)'
+)
+_TEMPLATE_CLOSE_TS = re.compile(r"(?:\\.|[^`\\])*`")
 _EXAMPLE_OUTPUT = re.compile(r"^\s*//\s*(?:unordered\s+)?output:", re.IGNORECASE)
 
 
@@ -375,7 +380,10 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
       ".c": c_hazards, ".h": c_hazards, ".cc": c_hazards, ".cpp": c_hazards,
       ".cxx": c_hazards, ".hpp": c_hazards, ".hh": c_hazards,
       ".f": re.compile(r"\b(?:COMMON|EQUIVALENCE|GOTO|goto)\b"),
-      ".py": re.compile(r"\b(?:eval|exec|global|nonlocal)\b"),
+      # Builtin eval/exec only: model.eval() or session.exec() is a method.
+      ".py": re.compile(
+          r"(?<![.\w])(?:eval|exec)\s*\(|\b(?:global|nonlocal)\b"
+      ),
       ".java": re.compile(
           r"\b(?:synchronized|volatile)\b|"
           r"\bstatic\s+(?!final\b)(?:[\w<>\[\],?]+\s+)+\w+\s*[=;]"
@@ -396,7 +404,9 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
   # Comment lines count only //go:linkname, so prose about unsafe is ignored.
   # unsafe.X, or alias.X after import alias "unsafe".
   unsafe_ref_go = re.compile(r"\b(\w+)\.\w+")
-  unsafe_alias_go = re.compile(r'^(?:import\s+)?(?!import\b)(\w+)\s+"unsafe"')
+  unsafe_alias_go = re.compile(
+      r'^(?:import\s+)?(?:(?!import\b)(\w+)\s+)?"unsafe"'
+  )
   py_doc_start = re.compile(r'^[rRuUbBfF]{0,2}("""|\'\'\')')
   unsafe_import_go = re.compile(
       r'^(?:import\s+)?(?:\.\s+"unsafe"|"C")\s*\)?\s*(?://.*)?$'
@@ -428,7 +438,8 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
       in_block_comment = False
       in_py_doc = None
       brace_depth = 0
-      unsafe_aliases = {"unsafe"}
+      unsafe_aliases = set()
+      in_import_block = False
       suffix = fpath.suffix.lower()
       is_py = suffix == ".py"
       if suffix in {".py", ".sh", ".bash", ".r"}:
@@ -439,6 +450,9 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
         comment_marker = "//"
       # Go raw strings and JS template literals can span lines.
       tracks_backticks = is_go or suffix in ts_suffixes
+      backtick_scan = _BACKTICK_SCAN if is_go else _BACKTICK_SCAN_TS
+      # Only C-family languages have /* */ block comments.
+      has_block_comments = comment_marker == "//"
       in_backtick = False
 
       for line in lines:
@@ -451,7 +465,11 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
         # closing backtick, then parse any trailing code on the closing line.
         code_source = None
         if in_backtick:
-          close_idx = stripped.find("`")
+          if is_go:
+            close_idx = stripped.find("`")
+          else:
+            close = _TEMPLATE_CLOSE_TS.match(stripped)
+            close_idx = close.end() - 1 if close else -1
           if close_idx == -1:
             file_code += 1
             continue
@@ -484,7 +502,7 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
               in_block_comment = False
             continue
 
-          if stripped.startswith("/*"):
+          if has_block_comments and stripped.startswith("/*"):
             file_comment += 1
             if "*/" not in stripped[2:]:
               in_block_comment = True
@@ -506,7 +524,7 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
         # "//" also appears in URLs and Python floor division.
         file_code += 1
         if tracks_backticks:
-          for m in _BACKTICK_SCAN.finditer(code_source):
+          for m in backtick_scan.finditer(code_source):
             if m.group(0) == "//":
               break
             if m.group(1):
@@ -529,9 +547,14 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
         if is_go:
           if fn_pattern_go.match(line):
             fn_count += 1
-          alias_match = unsafe_alias_go.match(stripped)
+          if stripped.startswith("import ("):
+            in_import_block = True
+          elif in_import_block and stripped.startswith(")"):
+            in_import_block = False
+          in_import = in_import_block or stripped.startswith("import ")
+          alias_match = in_import and unsafe_alias_go.match(stripped)
           if alias_match:
-            unsafe_aliases.add(alias_match.group(1))
+            unsafe_aliases.add(alias_match.group(1) or "unsafe")
           code_part = code_text
           unsafe_usages += sum(
               1 for q in unsafe_ref_go.findall(code_part) if q in unsafe_aliases
