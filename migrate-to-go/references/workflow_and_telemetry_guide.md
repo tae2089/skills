@@ -107,6 +107,8 @@ T start-bucket --telemetry "$L" --bucket discovery
 T scan-codebase --telemetry "$L" --phase before --dir "{legacy_src_dir}"
 ```
 
+When resuming an interrupted migration, skip `init` and keep the existing file. `init` refuses to overwrite it; `--force` discards all recorded history.
+
 Measure the baseline. Use the median of at least 5 runs.
 
 | Platform | Command | Peak RSS field |
@@ -140,7 +142,7 @@ Valid `--category` values: `latent_bug`, `performance`, `safety`, `hygiene`, `ar
 T start-bucket --telemetry "$L" --bucket rewrite
 ```
 
-After the first correct port, benchmark the same workload and log `--stage idiomatic_go`.
+After the first correct port, benchmark the same workload and log `--stage idiomatic_go`. If test healing or parity fixes later change Go behavior, re-measure and log `--stage idiomatic_go` again; the new entry replaces the earlier one.
 
 ### Step D: test runs and self-healing (`test_heal`)
 

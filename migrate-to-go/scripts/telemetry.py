@@ -160,6 +160,12 @@ def close_active_bucket(data: dict, now: float) -> None:
 
 def cmd_init(args: argparse.Namespace) -> None:
   out_path = Path(args.telemetry)
+  if out_path.exists() and not getattr(args, "force", False):
+    raise TelemetryError(
+        f"Telemetry file '{out_path}' already exists. Resume with the existing"
+        " file instead of re-running init, pass a new --telemetry path for a"
+        " separate run, or pass --force to discard the recorded history."
+    )
   now = time.time()
   user = getattr(args, "user", None) or os.environ.get("USER", "developer")
   model = resolve_effective_model(getattr(args, "model", None), None)
@@ -345,6 +351,16 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
       r"^\s*(?:subroutine|function)\s+\w+",
       re.IGNORECASE,
   )
+  # TS/JS methods with return types and arrow functions; keywords excluded.
+  fn_pattern_ts = re.compile(
+      r"^\s*(?:(?:export|default|public|private|protected|static|async|"
+      r"readonly|override|abstract)\s+)*"
+      r"(?!(?:if|for|while|switch|catch|return|function)\b)\w+\s*(?:<[^>]*>)?"
+      r"\s*\([^)]*\)\s*(?::\s*[^{=]+)?\{|"
+      r"^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*(?::[^=]+)?=\s*"
+      r"(?:async\s+)?(?:\([^)]*\)|\w+)\s*(?::\s*[^=]+)?=>"
+  )
+  ts_suffixes = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}
   # Per-language hazards: constructs that hide memory, shared-state, or type
   # risks. Ordinary allocation (Java/TS "new") and constants are not hazards.
   c_hazards = re.compile(
@@ -418,10 +434,21 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
         comment_marker = "!"
       else:
         comment_marker = "//"
+      # Go raw strings and JS template literals can span lines.
+      tracks_backticks = is_go or suffix in ts_suffixes
+      in_backtick = False
 
       for line in lines:
         stripped = line.strip()
         if not stripped:
+          continue
+
+        # Lines inside a multi-line backtick string are code, but their
+        # content is data: skip comment, nesting, and pattern checks.
+        if in_backtick:
+          file_code += 1
+          if stripped.count("`") % 2 == 1:
+            in_backtick = False
           continue
 
         # Python docstrings are documentation, not code.
@@ -472,6 +499,13 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
         # Count code line. A trailing comment does not make it a comment line:
         # "//" also appears in URLs and Python floor division.
         file_code += 1
+        if tracks_backticks:
+          no_quotes = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', "", stripped)
+          if no_quotes.count("`") % 2 == 1:
+            in_backtick = True
+        # An unclosed backtick opens a string: only the text before it is code.
+        code_source = stripped[: stripped.rfind("`")] if in_backtick else stripped
+        code_text = code_only(code_source, comment_marker)
 
         # Nesting depth estimation
         if fpath.suffix.lower() == ".py":
@@ -480,7 +514,7 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
           depth = indent // 4
           max_nesting = max(max_nesting, depth)
         else:
-          brace_depth += stripped.count("{") - stripped.count("}")
+          brace_depth += code_text.count("{") - code_text.count("}")
           brace_depth = max(0, brace_depth)
           max_nesting = max(max_nesting, brace_depth)
 
@@ -490,14 +524,16 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
           alias_match = unsafe_alias_go.match(stripped)
           if alias_match:
             unsafe_aliases.add(alias_match.group(1))
-          code_part = code_only(stripped, "//")
+          code_part = code_text
           unsafe_usages += sum(
               1 for q in unsafe_ref_go.findall(code_part) if q in unsafe_aliases
           )
           if unsafe_import_go.match(stripped):
             unsafe_usages += 1
         else:
-          if fn_pattern_legacy.match(line):
+          if fn_pattern_legacy.match(line) or (
+              suffix in ts_suffixes and fn_pattern_ts.match(line)
+          ):
             fn_count += 1
           pattern = hazard_patterns.get(fpath.suffix.lower())
           if pattern is not None:
@@ -883,18 +919,18 @@ def compute_derived_metrics(data: dict) -> None:
     cost_before_score = None
     cost_after_score = clamp_score(50.0 + compute_saved_pct * 0.5, 0, 100)
     cost_before_label = "Not measured"
-    cost_after_label = f"{speedup:.2f}x Throughput / Node"
+    cost_after_label = f"{final_b['wall_time_ms']} ms per Workload Run"
     cost_delta = (
-        f"-{compute_saved_pct}% Compute Hrs"
+        f"-{compute_saved_pct}% Workload Time"
         if compute_saved_pct >= 0
-        else f"+{abs(compute_saved_pct)}% Compute Hrs"
+        else f"+{abs(compute_saved_pct)}% Workload Time"
     )
   else:
     speedup = None
     speed_before_score = None
     speed_after_score = None
     speed_before_label = (
-        f"{benches[0]['wall_time_ms']} ms" if benches else "Not measured"
+        f"{base_b['wall_time_ms']} ms" if base_b else "Not measured"
     )
     speed_after_label = "Not measured"
     speed_delta = "Not measured"
@@ -902,7 +938,7 @@ def compute_derived_metrics(data: dict) -> None:
     mem_before_score = None
     mem_after_score = None
     mem_before_label = (
-        f"{benches[0]['peak_rss_mb']} MB" if benches else "Not measured"
+        f"{base_b['peak_rss_mb']} MB" if base_b else "Not measured"
     )
     mem_after_label = "Not measured"
     mem_delta = "Not measured"
@@ -1175,7 +1211,7 @@ def compute_derived_metrics(data: dict) -> None:
       },
       {
           "id": "cost",
-          "title": "Compute Throughput Efficiency",
+          "title": "Workload Run Time",
           "icon": "☁️",
           "before_score": cost_before_score,
           "before_grade": grade_from_score(cost_before_score),
@@ -1185,8 +1221,8 @@ def compute_derived_metrics(data: dict) -> None:
           "after_label": cost_after_label,
           "delta_badge": cost_delta,
           "explanation": (
-              "Measured execution speedup and memory reduction per node"
-              " across benchmark stages."
+              "Wall-clock time of the fixed benchmark workload. It is not a"
+              " measure of per-node capacity or total compute hours."
           ),
       },
   ]
@@ -1274,6 +1310,11 @@ def build_parser() -> argparse.ArgumentParser:
   )
   p_init.add_argument(
       "--scope-summary", default=None, help="Brief summary of migrated scope"
+  )
+  p_init.add_argument(
+      "--force",
+      action="store_true",
+      help="Overwrite an existing telemetry file and discard its history",
   )
   p_init.set_defaults(func=cmd_init)
 

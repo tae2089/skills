@@ -1,6 +1,6 @@
 ---
 name: migrate-to-go
-description: Clones, analyzes, plans, and migrates legacy codebases (Python, Java/Kotlin, TypeScript/Node, C/C++, and other languages) from a GitHub URL or local directory to idiomatic, tested, PGO-tuned Go, recording measured telemetry for every task bucket, test failure/fix cycle, A/B parity run, and benchmark stage, and producing a first-person migration story and an interactive HTML infographic. Use when migrating a repository or local codebase to Go, porting a service, CLI, or batch workload to Go, or optimizing a Go port with pprof and Go Profile-Guided Optimization. Do not use for unrelated Go refactoring, greenfield Go projects, or single-line syntax questions.
+description: Migrates a legacy codebase (Python, Java/Kotlin, TypeScript/Node, C/C++, or other) from a GitHub URL or local directory to idiomatic, tested, PGO-tuned Go, with measured telemetry and an HTML report. Use when porting a repository, service, CLI, or batch workload to Go. Do not use for unrelated Go refactoring or greenfield Go projects.
 ---
 
 # Migrate Legacy Codebases To Go
@@ -32,11 +32,11 @@ Copy this checklist and track progress. Command recipes and specifications are i
 ```markdown
 - [ ] Stage 0: Acquire repo, init telemetry (`discovery`), scan legacy code, confirm build/run commands, benchmark baseline
 - [ ] Stage 1: Audit legacy code (`blueprint`), log opportunities and latent bugs, write the 6-section blueprint
-- [ ] Stage 2.1: Scaffold Go module and deterministic parity layer (`rewrite`)
-- [ ] Stage 2.2: Port packages in dependency order (<= 400 LOC/file, godoc), benchmark `idiomatic_go`
-- [ ] Stage 2.3: Verification crucible (`test_heal`, max 5 iterations), log every run
-- [ ] Stage 2.4: A/B parity harness (`parity`, max 5 iterations) across N seeds or fixtures
-- [ ] Stage 2.5: pprof tuning (`optimized_go`), Go PGO (`pgo`), final scan, story, infographic (`pgo_bench`)
+- [ ] Stage 2.1: Scaffold module, parity layer, port packages, benchmark `idiomatic_go` (`rewrite`)
+- [ ] Stage 2.2: Verification crucible (`test_heal`, max 5 iterations), log every run
+- [ ] Stage 2.3: A/B parity harness (`parity`, max 5 iterations) across N seeds or fixtures
+- [ ] Stage 2.4: pprof tuning (`optimized_go`) and Go PGO (`pgo`) (`pgo_bench`)
+- [ ] Stage 2.5: Final scan, story, infographic
 ```
 
 ## Source Language Reference
@@ -65,7 +65,7 @@ Resolve these parameters:
 | Report output | `{output_dir}` | Same as `{workspace_dir}` unless the user names one |
 
 1. **Clone** (GitHub URL only): `git clone {github_url} ./{repo_name}` inside the current working directory, or another location the user names.
-2. **Init and scan**: run `telemetry.py init`, start the `discovery` bucket, and run `telemetry.py scan-codebase --phase before` on the legacy source directory.
+2. **Init and scan**: run `telemetry.py init`, or reuse the existing telemetry file when resuming (`init` refuses to overwrite it), start the `discovery` bucket, and run `telemetry.py scan-codebase --phase before` on the legacy source directory.
 3. **Confirm and benchmark**: show the build command, `{baseline_run_command}`, and working directory. Wait for confirmation when Execution Contract item 1 requires it. Build in release mode, run a fixed representative workload, capture wall-clock time and peak RSS (MB), and log `--stage legacy_baseline`. For a long-running service, replay a fixed request set instead (see the guide).
 
 Done when: telemetry file exists, `census.before.scanned` is `true`, and `legacy_baseline` is logged. For a blueprint-only request, skip the build and run; Stage 0 is done when the scan is recorded, and the blueprint lists the baseline as pending.
@@ -82,31 +82,32 @@ Done when: every latent bug has a `file:line` reference, and every legacy module
 
 Follow the recipes in [references/workflow_and_telemetry_guide.md](references/workflow_and_telemetry_guide.md).
 
-### Step 1: Scaffold and port (`rewrite`)
+### Stage 2.1: Scaffold and port (`rewrite`)
 
 1. Start the `rewrite` bucket. Run `go mod init` with the agreed module path. Use `cmd/<binary>/main.go` for entry points and `internal/` for non-public packages.
 2. Build the deterministic parity layer first: a port of the legacy PRNG or a seeded fixture loader, plus stable output ordering and formatting.
 3. Port packages in dependency order. Keep files at `<= 400` LOC. Write godoc for every exported identifier and runnable `Example` functions for core APIs.
 4. Benchmark the same workload and log `--stage idiomatic_go`.
 
-### Step 2: Verification crucible (`test_heal`)
+### Stage 2.2: Verification crucible (`test_heal`)
 
 1. Start the `test_heal` bucket. Write table-driven unit tests, `Example` tests, and `Fuzz` targets for parsers and boundary math.
-2. Run `go vet ./...`, the linter, `go test -race -coverprofile=cover.out ./...`, and `go tool cover -func=cover.out`.
+2. Run `go vet ./...`, the linter, `go test -race -count=1 -coverprofile=cover.out ./...`, and `go tool cover -func=cover.out`.
 3. Log every run with `telemetry.py log-test-run`, including lint warnings and race failures. Iterate to `0` failures, `0` lint findings, and `0` races, within the 5-iteration budget.
 
-### Step 3: A/B parity (`parity`)
+### Stage 2.3: A/B parity (`parity`)
 
 1. Start the `parity` bucket. Run the legacy command and the Go binary on the same `N` seeds or fixtures and diff outputs within the documented epsilon.
 2. Log each iteration with `telemetry.py log-parity-run`. When a seed diverges, bisect to the first diverging step, fix the root cause, and re-run.
+3. If Stage 2.2 or 2.3 changed Go behavior, rebuild with `-pgo=off` and re-log `--stage idiomatic_go`; the new entry replaces the earlier one.
 
-### Step 4: Performance stages (`pgo_bench`)
+### Stage 2.4: Performance stages (`pgo_bench`)
 
 1. Start the `pgo_bench` bucket. Profile with `pprof` (CPU and alloc), fix the top hot spots, verify tests and parity still pass, and log `--stage optimized_go`.
    Build `idiomatic_go` and `optimized_go` with `-pgo=off` so a leftover `default.pgo` does not skew them.
 2. Collect a CPU profile from the representative workload, save it as `default.pgo` in the main package directory, rebuild, verify tests and parity, and log `--stage pgo`.
 
-### Step 5: Census, story, infographic
+### Stage 2.5: Census, story, infographic
 
 1. Run `telemetry.py scan-codebase --phase after` on the Go module root with `--coverage-pct`, `--lint-warnings`, and `--race-failures`.
 2. Log a before/after code spotlight with `log-spotlight`. Write first-person chapters with `set-story`.
