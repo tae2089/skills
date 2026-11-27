@@ -122,6 +122,8 @@ Follow the recipes in [references/workflow_and_telemetry_guide.md](references/wo
      --scope-summary "{short_summary_of_ported_packages}"
    ```
 
+   Add `--complete` only after the Definition of Done is verified.
+
 4. Report: path to `migration_infographic.html`, the 4 benchmark numbers, test/lint/race/parity results, and every documented exception or remaining gap.
 
 ## Bundled Resources

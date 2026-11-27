@@ -40,7 +40,7 @@ Break up legacy call chains with deep nesting, out-parameters, and global state.
 
 ### 1.4 File hygiene
 
-Target `<= 400` LOC per non-test `.go` file. Hard ceiling: `600` LOC. Split by responsibility, not by line count.
+Target `<= 400` LOC per non-test `.go` file. LOC counts non-blank code and comment lines, matching `scan-codebase`. Hard ceiling: `600` LOC. Split by responsibility, not by line count.
 
 ### 1.5 Documentation
 
