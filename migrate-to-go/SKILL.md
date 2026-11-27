@@ -23,7 +23,7 @@ Adapted from Google's `migrate-to-rust` skill in [`google/skills`](https://githu
 - The port uses no `unsafe`, cgo, or `//go:linkname`, or each usage is documented with a reason.
 - A/B parity passes across `N` deterministic seeds or fixtures within a documented epsilon. Every float, PRNG, ordering, or encoding divergence has a logged root cause.
 - All 4 benchmark stages are measured and logged: `legacy_baseline`, `idiomatic_go`, `optimized_go`, `pgo`. Omit a stage only when the toolchain cannot run it, and log why.
-- `migration_infographic.html` is rendered by `telemetry.py render-infographic`.
+- `migration_infographic.html` is rendered by `telemetry.py render-infographic`. Use `--complete` only after verifying the preceding criteria. Omit it for a progress report.
 
 ## Workflow Checklist
 
@@ -67,6 +67,8 @@ Resolve these parameters:
 1. **Clone** (GitHub URL only): `git clone {github_url} ./{repo_name}` inside the current working directory, or another location the user names.
 2. **Init and scan**: run `telemetry.py init`, or reuse the existing telemetry file when resuming (`init` refuses to overwrite it), start the `discovery` bucket, and run `telemetry.py scan-codebase --phase before` on the legacy source directory.
 3. **Confirm and benchmark**: show the build command, `{baseline_run_command}`, and working directory. Wait for confirmation when Execution Contract item 1 requires it. Build in release mode, run a fixed representative workload, capture wall-clock time and peak RSS (MB), and log `--stage legacy_baseline`. For a long-running service, replay a fixed request set instead (see the guide).
+
+Before running the workload, verify its targets and side effects. Run state-changing workloads only against isolated test resources, with equivalent starting state restored before every baseline, parity, profiling, and benchmark run. If isolation cannot be verified, record the affected measurements as pending.
 
 Done when: telemetry file exists, `census.before.scanned` is `true`, and `legacy_baseline` is logged. For a blueprint-only request, skip the build and run; Stage 0 is done when the scan is recorded, and the blueprint lists the baseline as pending.
 

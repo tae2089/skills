@@ -23,6 +23,8 @@
 
 ### 1.2 Four benchmark stages
 
+Before starting a state-changing workload, verify that its database, queues, file output, and outbound integrations point to isolated test resources or fixtures. Seed the legacy and Go environments with equivalent data and restore that state before each run. If isolation or reset cannot be verified, skip the affected runs and record the verification gap.
+
 | Stage | Meaning |
 | --- | --- |
 | `legacy_baseline` | Legacy program in release mode on the fixed workload |
@@ -264,4 +266,4 @@ Commit `default.pgo` with the source so CI builds stay reproducible.
      --scope-summary "{short_summary_of_ported_packages}"
    ```
 
-`render-infographic` computes the 8-dimension scorecard only from logged values. Any dimension without data shows `Not measured`. Never invent values to fill it.
+Add `--complete` after checking the Definition of Done. The default renders an in-progress report. `render-infographic` computes the 8-dimension scorecard only from logged values. Any dimension without data shows `Not measured`. Never invent values to fill it.

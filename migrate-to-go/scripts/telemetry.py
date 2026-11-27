@@ -831,15 +831,6 @@ def cmd_set_story(args: argparse.Namespace) -> None:
 def compute_derived_metrics(data: dict) -> None:
   now = time.time()
   close_active_bucket(data, now)
-  after_scanned = bool(
-      ((data.get("census") or {}).get("after") or {}).get("scanned")
-  )
-  if after_scanned:
-    data["completed_at"] = datetime.datetime.now(
-        datetime.timezone.utc
-    ).strftime("%Y-%m-%d %H:%M UTC")
-  else:
-    data.setdefault("completed_at", None)
 
   # 1. Time buckets (measured wall-clock time; 0 minutes when a bucket was not run)
   sec_map = data.get("_bucket_seconds", {})
@@ -1243,6 +1234,12 @@ def render_infographic_from_template(tpl_path: Path, data: dict) -> str:
 def cmd_render_infographic(args: argparse.Namespace) -> None:
   tpath = Path(args.telemetry)
   data = load_telemetry(tpath)
+  if args.complete and not ((data.get("census") or {}).get("after") or {}).get("scanned"):
+    raise TelemetryError("Run scan-codebase --phase after before rendering a completed report.")
+  data["completed_at"] = (
+      datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+      if args.complete else None
+  )
   if getattr(args, "user", None):
     data["user"] = args.user
   data["model"] = resolve_effective_model(
@@ -1256,7 +1253,6 @@ def cmd_render_infographic(args: argparse.Namespace) -> None:
     data["run_id"] = args.run_id
 
   compute_derived_metrics(data)
-  save_telemetry(tpath, data)
 
   script_dir = Path(__file__).parent.resolve()
   default_tpl = script_dir.parent / "references" / "infographic_template.html"
@@ -1278,6 +1274,7 @@ def cmd_render_infographic(args: argparse.Namespace) -> None:
     raise TelemetryError(
         f"Unable to write HTML infographic to '{out_path}': {exc}"
     ) from exc
+  save_telemetry(tpath, data)
   print(f"[telemetry] Rendered interactive HTML infographic to {out_path}")
 
 
@@ -1451,6 +1448,10 @@ def build_parser() -> argparse.ArgumentParser:
   )
   p_ri.add_argument(
       "--template", default=None, help="Optional custom template path"
+  )
+  p_ri.add_argument(
+      "--complete", action="store_true",
+      help="Mark the report complete after verifying the Definition of Done",
   )
   p_ri.add_argument(
       "--model",
