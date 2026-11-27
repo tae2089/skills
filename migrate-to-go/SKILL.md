@@ -22,7 +22,7 @@ Adapted from Google's `migrate-to-rust` skill in [`google/skills`](https://githu
 - `go test -race ./...` passes with `0` failures and `0` data races. Statement coverage is `>= 90%`, or the gap is documented.
 - The port uses no `unsafe`, cgo, or `//go:linkname`, or each usage is documented with a reason.
 - A/B parity passes across `N` deterministic seeds or fixtures within a documented epsilon. Every float, PRNG, ordering, or encoding divergence has a logged root cause.
-- All 4 benchmark stages are measured and logged: `legacy_baseline`, `idiomatic_go`, `optimized_go`, `pgo`. Omit a stage only when the toolchain cannot run it, and log why.
+- All 4 benchmark stages are measured and logged: `legacy_baseline`, `idiomatic_go`, `optimized_go`, `pgo`. Omit a stage only when the toolchain cannot run it, and log why. A stage left pending because workload isolation cannot be verified is a remaining gap, not an omission.
 - `migration_infographic.html` is rendered by `telemetry.py render-infographic`. Use `--complete` only after verifying the preceding criteria. Omit it for a progress report.
 
 ## Workflow Checklist
@@ -70,7 +70,7 @@ Resolve these parameters:
 
 Before running the workload, verify its targets and side effects. Run state-changing workloads only against isolated test resources, with equivalent starting state restored before every baseline, parity, profiling, and benchmark run. If isolation cannot be verified, record the affected measurements as pending.
 
-Done when: telemetry file exists, `census.before.scanned` is `true`, and `legacy_baseline` is logged. For a blueprint-only request, skip the build and run; Stage 0 is done when the scan is recorded, and the blueprint lists the baseline as pending.
+Done when: telemetry file exists, `census.before.scanned` is `true`, and `legacy_baseline` is logged. For a blueprint-only request, skip the build and run; Stage 0 is done when the scan is recorded, and the blueprint lists the baseline as pending. For a full migration where isolation cannot be verified, Stage 0 is done when the scan is recorded and the baseline is recorded as pending with the unverified resource. Continue to Stage 1 and Stage 2, keep every run that needs the same workload pending, and report the gaps. Omit `--complete` while any such run is pending.
 
 ## Stage 1: Audit And Architectural Blueprint
 
@@ -111,7 +111,7 @@ Follow the recipes in [references/workflow_and_telemetry_guide.md](references/wo
 
 ### Stage 2.5: Census, story, infographic
 
-1. Run `telemetry.py scan-codebase --phase after` on the Go module root with `--coverage-pct`, `--lint-warnings`, and `--race-failures`.
+1. Re-run Stage 2.2 step 2 on the final source and log it with `log-test-run`, so results reflect code changed in Stage 2.3 and 2.4. Then run `telemetry.py scan-codebase --phase after` on the Go module root with `--coverage-pct`, `--lint-warnings`, and `--race-failures`.
 2. Log a before/after code spotlight with `log-spotlight`. Write first-person chapters with `set-story`.
 3. Render the report (this closes the active time bucket automatically):
 
