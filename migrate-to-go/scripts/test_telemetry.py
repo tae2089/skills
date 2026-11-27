@@ -78,6 +78,60 @@ class TestAnalyzeDirectory(unittest.TestCase):
       self.assertEqual(stats["unsafe_usages"], 0)
       self.assertTrue(stats["unsafe_free"])
 
+  def test_ts_multiline_backtick_start_line_skips_hazards(self) -> None:
+    with tempfile.TemporaryDirectory() as d:
+      root = pathlib.Path(d)
+      (root / "a.ts").write_text(
+          'const doc = `example: eval("1+1") and x as any\nline2`;\n',
+          encoding="utf-8",
+      )
+      stats = telemetry.analyze_directory(root, is_go=False)
+      self.assertEqual(stats["hazards_count"], 0)
+
+  def test_go_multiline_backtick_closing_line_parses_trailing_code(self) -> None:
+    with tempfile.TemporaryDirectory() as d:
+      root = pathlib.Path(d)
+      (root / "a.go").write_text(
+          "package main\n"
+          'import "unsafe"\n'
+          "func f() {\n"
+          "\ts := `line1\n"
+          "line2`; _ = unsafe.Pointer(nil) }\n"
+          "func g() {\n"
+          "\tx := 1\n"
+          "\t_ = x\n"
+          "}\n",
+          encoding="utf-8",
+      )
+      stats = telemetry.analyze_directory(root, is_go=True)
+      self.assertEqual(stats["unsafe_usages"], 1)
+      self.assertFalse(stats["unsafe_free"])
+      self.assertEqual(stats["max_nesting_depth"], 1)
+
+  def test_max_nesting_depth_cap_is_symmetric(self) -> None:
+    with tempfile.TemporaryDirectory() as d:
+      root = pathlib.Path(d)
+      go_dir = root / "go"
+      c_dir = root / "c"
+      go_dir.mkdir()
+      c_dir.mkdir()
+      opens = "".join("{\n" for _ in range(16))
+      closes = "".join("}\n" for _ in range(16))
+      (go_dir / "deep.go").write_text(
+          f"package main\nfunc f() {opens}x := 1\n_ = x\n{closes}",
+          encoding="utf-8",
+      )
+      (c_dir / "deep.c").write_text(
+          f"void f() {opens}int x = 1;\n{closes}",
+          encoding="utf-8",
+      )
+      go_stats = telemetry.analyze_directory(go_dir, is_go=True)
+      legacy_stats = telemetry.analyze_directory(c_dir, is_go=False)
+      self.assertEqual(go_stats["max_nesting_depth"], 15)
+      self.assertEqual(
+          go_stats["max_nesting_depth"], legacy_stats["max_nesting_depth"]
+      )
+
 
 class TestTelemetryCommands(unittest.TestCase):
   """Tests for telemetry CLI state transitions."""
@@ -200,6 +254,29 @@ class TestTelemetryCommands(unittest.TestCase):
       self.assertIsNone(data["_active_bucket"])
       html = out_html.read_text(encoding="utf-8")
       self.assertIn('"project_name": "demo"', html)
+
+  def test_scorecard_hygiene_and_simplicity_are_symmetric(self) -> None:
+    with tempfile.TemporaryDirectory() as d:
+      tpath = pathlib.Path(d) / "telemetry.json"
+      self._init_file(tpath)
+      data = json.loads(tpath.read_text(encoding="utf-8"))
+      for phase in ("before", "after"):
+        data["census"][phase].update({
+            "scanned": True,
+            "comment_pct": 15.0,
+            "files_under_400_pct": 100.0,
+            "max_nesting_depth": 2,
+            "avg_fn_loc": 20,
+        })
+      telemetry.compute_derived_metrics(data)
+      by_id = {item["id"]: item for item in data["scorecard"]}
+      self.assertEqual(
+          by_id["hygiene"]["before_score"], by_id["hygiene"]["after_score"]
+      )
+      self.assertEqual(
+          by_id["simplicity"]["before_score"],
+          by_id["simplicity"]["after_score"],
+      )
 
 
 if __name__ == "__main__":

@@ -447,62 +447,71 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
           continue
 
         # Lines inside a multi-line backtick string are code, but their
-        # content is data: skip comment, nesting, and pattern checks.
+        # content is data: skip comment, nesting, and pattern checks until the
+        # closing backtick, then parse any trailing code on the closing line.
+        code_source = None
         if in_backtick:
-          file_code += 1
-          if stripped.count("`") % 2 == 1:
-            in_backtick = False
-          continue
+          close_idx = stripped.find("`")
+          if close_idx == -1:
+            file_code += 1
+            continue
+          in_backtick = False
+          remainder = stripped[close_idx + 1 :].strip()
+          if not remainder:
+            file_code += 1
+            continue
+          code_source = remainder
 
-        # Python docstrings are documentation, not code.
-        if in_py_doc:
-          file_comment += 1
-          if in_py_doc in stripped:
-            in_py_doc = None
-          continue
-        if is_py:
-          doc = py_doc_start.match(stripped)
-          if doc:
+        if code_source is None:
+          # Python docstrings are documentation, not code.
+          if in_py_doc:
             file_comment += 1
-            if doc.group(1) not in stripped[doc.end():]:
-              in_py_doc = doc.group(1)
+            if in_py_doc in stripped:
+              in_py_doc = None
+            continue
+          if is_py:
+            doc = py_doc_start.match(stripped)
+            if doc:
+              file_comment += 1
+              if doc.group(1) not in stripped[doc.end():]:
+                in_py_doc = doc.group(1)
+              continue
+
+          # Block comment handling
+          if in_block_comment:
+            file_comment += 1
+            if "*/" in stripped:
+              in_block_comment = False
             continue
 
-        # Block comment handling
-        if in_block_comment:
-          file_comment += 1
-          if "*/" in stripped:
-            in_block_comment = False
-          continue
-
-        if stripped.startswith("/*"):
-          file_comment += 1
-          if "*/" not in stripped[2:]:
-            in_block_comment = True
-          continue
-
-        if is_go:
-          if stripped.startswith("//"):
+          if stripped.startswith("/*"):
             file_comment += 1
-            if linkname_pattern_go.match(stripped):
-              unsafe_usages += 1
+            if "*/" not in stripped[2:]:
+              in_block_comment = True
             continue
-        else:
-          if stripped.startswith(comment_marker):
-            file_comment += 1
-            continue
+
+          if is_go:
+            if stripped.startswith("//"):
+              file_comment += 1
+              if linkname_pattern_go.match(stripped):
+                unsafe_usages += 1
+              continue
+          else:
+            if stripped.startswith(comment_marker):
+              file_comment += 1
+              continue
+          code_source = stripped
 
         # Count code line. A trailing comment does not make it a comment line:
         # "//" also appears in URLs and Python floor division.
         file_code += 1
-        code_source = stripped
         if tracks_backticks:
-          for m in _BACKTICK_SCAN.finditer(stripped):
+          for m in _BACKTICK_SCAN.finditer(code_source):
             if m.group(0) == "//":
               break
             if m.group(1):
               in_backtick = True
-              code_source = stripped[: m.start()]
+              code_source = code_source[: m.start()]
               break
         code_text = code_only(code_source, comment_marker)
 
@@ -536,7 +545,7 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
             fn_count += 1
           pattern = hazard_patterns.get(fpath.suffix.lower())
           if pattern is not None:
-            hazards += len(pattern.findall(code_only(stripped, comment_marker)))
+            hazards += len(pattern.findall(code_text))
 
       file_total_loc = file_code + file_comment
       if file_total_loc > 0:
@@ -561,7 +570,7 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
       int(round(total_code / max(1, fn_count))) if total_code > 0 else None
   )
   measured_nesting = (
-      max(1, min(max_nesting, 12 if is_go else 15)) if num_files > 0 else None
+      max(1, min(max_nesting, 15)) if num_files > 0 else None
   )
 
   if is_go:
@@ -734,18 +743,12 @@ def cmd_log_benchmark(args: argparse.Namespace) -> None:
   benches = data.setdefault("benchmarks", [])
   benches = [b for b in benches if b.get("stage") != args.stage]
 
-  base_ms = float(args.wall_time_ms)
-  for b in benches:
-    if b.get("stage") == "legacy_baseline":
-      base_ms = float(b["wall_time_ms"])
-      break
-
   entry = {
       "stage": args.stage,
       "label": args.label or STAGE_LABELS.get(args.stage, args.stage),
       "wall_time_ms": round(float(args.wall_time_ms), 2),
       "peak_rss_mb": round(float(args.peak_rss_mb), 2),
-      "speedup": round(base_ms / max(0.001, float(args.wall_time_ms)), 2),
+      "speedup": None,
       "notes": args.notes or "",
   }
   benches.append(entry)
@@ -1021,7 +1024,7 @@ def compute_derived_metrics(data: dict) -> None:
   u400_after = after_c.get("files_under_400_pct")
   if doc_before is not None and u400_before is not None:
     hygiene_before_score = clamp_score(
-        float(doc_before) * 2.0 + float(u400_before) * 0.4, 0, 100
+        float(u400_before) * 0.6 + min(40.0, float(doc_before) * 1.8), 0, 100
     )
     hygiene_before_label = (
         f"{doc_before}% Comments • {before_c.get('max_file_loc', 0)} Max LOC"
@@ -1061,7 +1064,9 @@ def compute_derived_metrics(data: dict) -> None:
 
   if nest_b is not None and fn_b is not None:
     simp_before_score = clamp_score(
-        100.0 - int(nest_b) * 5.0 - int(fn_b) * 0.3, 0, 100
+        100.0 - max(0, int(nest_b) - 2) * 4.0 - max(0, int(fn_b) - 20) * 0.4,
+        0,
+        100,
     )
     simp_before_label = f"Depth {int(nest_b)} • {int(fn_b)} LOC/Fn"
   else:
