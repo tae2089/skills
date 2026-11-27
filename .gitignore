@@ -3,3 +3,5 @@
 **/agents/*.yaml
 .codex
 _workspace/
+__pycache__/
+*.pyc
