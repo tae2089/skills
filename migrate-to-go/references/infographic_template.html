@@ -510,7 +510,7 @@
         <div class="kpi-card">
           <div class="kpi-top">
             <span class="kpi-label">⚡ Final PGO Speedup</span>
-            <span id="hero-speed-grade" class="badge badge-success">N/A</span>
+            <span id="hero-speed-grade" class="badge badge-warning">N/A</span>
           </div>
           <div id="hero-speedup" class="kpi-val" style="color:var(--accent-success);">Not measured</div>
           <div id="hero-speed-sub" class="kpi-sub">
@@ -642,7 +642,7 @@
           <div class="summary-left">
             <div class="summary-title">
               <span>🗂️ Chapter 2: Modular Architecture, Hygiene &amp; Godoc</span>
-              <span id="ch2-doc-delta" class="badge badge-success">Not measured</span>
+              <span id="ch2-doc-delta" class="badge badge-warning">Not measured</span>
               <span id="ch2-loc-delta" class="badge badge-primary">Not measured</span>
             </div>
             <div id="ch2-narrative" class="summary-sub">
@@ -692,7 +692,7 @@
             <div style="background:var(--bg-subtle); border:1px solid var(--border-color); border-radius:12px; padding:14px;">
               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
                 <span style="font-size:13px; font-weight:700;">🧠 Cognitive Simplicity</span>
-                <span id="ch2-simplicity-delta" class="badge badge-success">Not measured</span>
+                <span id="ch2-simplicity-delta" class="badge badge-warning">Not measured</span>
               </div>
               <div style="font-size:12px; color:var(--text-secondary); display:flex; justify-content:space-between; margin-bottom:4px;">
                 <span>Before (Fn / Depth)</span>
@@ -720,7 +720,7 @@
             <div class="summary-title">
               <span>🧪 Chapters 3 &amp; 4: Self-Healing Test Loop &amp; Side-by-Side Parity Proof</span>
               <span id="ch3-initial-fail-badge" class="badge badge-warning">No Test Runs Logged</span>
-              <span id="ch4-parity-badge" class="badge badge-success">Parity Not Measured</span>
+              <span id="ch4-parity-badge" class="badge badge-warning">Parity Not Measured</span>
             </div>
             <div id="ch3-narrative" class="summary-sub">
               Not yet recorded.
@@ -1026,9 +1026,12 @@
       // Render Scorecard Grid
       const scorecard = DATA.scorecard || [];
       if (scorecard[0] && scorecard[0].after_grade && scorecard[0].after_score !== null && scorecard[0].after_score !== undefined) {
-        document.getElementById('hero-speed-grade').textContent = scorecard[0].after_grade;
+        const speedGrade = scorecard[0].after_grade;
+        document.getElementById('hero-speed-grade').textContent = speedGrade;
+        document.getElementById('hero-speed-grade').className = `badge ${speedGrade.startsWith('A') ? 'badge-success' : (speedGrade.startsWith('B') ? 'badge-primary' : 'badge-warning')}`;
       } else {
         document.getElementById('hero-speed-grade').textContent = 'N/A';
+        document.getElementById('hero-speed-grade').className = 'badge badge-warning';
       }
       const gridEl = document.getElementById('scorecard-grid');
       gridEl.innerHTML = '';
@@ -1125,17 +1128,21 @@
       });
 
       // Chapter 2 Hygiene & Simplicity Bars
+      const setBadge = (id, text, tone) => {
+        const el = document.getElementById(id);
+        el.textContent = text;
+        el.className = `badge badge-${tone}`;
+      };
       const docBeforePct = beforeCensus.comment_pct;
       const docAfterPct = afterCensus.comment_pct;
       if (docBeforePct !== null && docBeforePct !== undefined && docAfterPct !== null && docAfterPct !== undefined) {
         const docTestsVal = (afterCensus.doc_tests !== null && afterCensus.doc_tests !== undefined) ? afterCensus.doc_tests : null;
         if (docBeforePct > 0) {
           const docIncreasePct = Math.round(((docAfterPct - docBeforePct) / docBeforePct) * 100);
-          document.getElementById('ch2-doc-delta').textContent = docIncreasePct >= 0
-            ? `+${docIncreasePct}% Docs`
-            : `${docIncreasePct}% Docs`;
+          setBadge('ch2-doc-delta', docIncreasePct >= 0 ? `+${docIncreasePct}% Docs` : `${docIncreasePct}% Docs`,
+            docIncreasePct >= 0 ? 'success' : 'warning');
         } else {
-          document.getElementById('ch2-doc-delta').textContent = `${docAfterPct}% Docs`;
+          setBadge('ch2-doc-delta', `${docAfterPct}% Docs`, 'primary');
         }
         const beforeLinesPart = (beforeCensus.comment_loc !== null && beforeCensus.comment_loc !== undefined) ? ` (${beforeCensus.comment_loc} lines)` : '';
         const afterLinesPart = (afterCensus.comment_loc !== null && afterCensus.comment_loc !== undefined)
@@ -1144,9 +1151,9 @@
         document.getElementById('ch2-doc-before').textContent = `${docBeforePct}%${beforeLinesPart}`;
         document.getElementById('ch2-doc-after').textContent = `${docAfterPct}%${afterLinesPart}`;
         document.getElementById('ch2-doc-bar-before').style.width = `${Math.min(100, Math.max(5, Math.round(docBeforePct * 2)))}%`;
-        document.getElementById('ch2-doc-bar-after').style.width = `${Math.min(100, Math.max(5, Math.round(docAfterPct * 2.5)))}%`;
+        document.getElementById('ch2-doc-bar-after').style.width = `${Math.min(100, Math.max(5, Math.round(docAfterPct * 2)))}%`;
       } else {
-        document.getElementById('ch2-doc-delta').textContent = 'Not measured';
+        setBadge('ch2-doc-delta', 'Not measured', 'warning');
         document.getElementById('ch2-doc-before').textContent = docBeforePct !== null && docBeforePct !== undefined ? `${docBeforePct}%` : 'Not measured';
         document.getElementById('ch2-doc-after').textContent = docAfterPct !== null && docAfterPct !== undefined ? `${docAfterPct}%` : 'Not measured';
         document.getElementById('ch2-doc-bar-before').style.width = '0%';
@@ -1175,14 +1182,12 @@
       const depthBefore = beforeCensus.max_nesting_depth;
       const depthAfter = afterCensus.max_nesting_depth;
       if (fnBefore !== null && fnBefore !== undefined && fnAfter !== null && fnAfter !== undefined) {
-        const hasDepth = depthBefore !== null && depthBefore !== undefined && depthAfter !== null && depthAfter !== undefined;
         if (fnBefore > 0) {
           const fnDropPct = Math.round(((fnBefore - fnAfter) / fnBefore) * 100);
-          document.getElementById('ch2-simplicity-delta').textContent = fnDropPct >= 0
-            ? `-${fnDropPct}% Fn Size`
-            : `+${Math.abs(fnDropPct)}% Fn Size`;
+          setBadge('ch2-simplicity-delta', fnDropPct >= 0 ? `-${fnDropPct}% Fn Size` : `+${Math.abs(fnDropPct)}% Fn Size`,
+            fnDropPct >= 0 ? 'success' : 'warning');
         } else {
-          document.getElementById('ch2-simplicity-delta').textContent = `${fnAfter} LOC/fn`;
+          setBadge('ch2-simplicity-delta', `${fnAfter} LOC/fn`, 'primary');
         }
         document.getElementById('ch2-simp-before').textContent = `${fnBefore} LOC/fn${depthBefore !== null && depthBefore !== undefined ? ` • depth ${depthBefore}` : ''}`;
         document.getElementById('ch2-simp-after').textContent = `${fnAfter} LOC/fn${depthAfter !== null && depthAfter !== undefined ? ` • depth ${depthAfter}` : ''}`;
@@ -1190,7 +1195,7 @@
         document.getElementById('ch2-simp-bar-before').style.width = `${Math.min(95, Math.max(10, Math.round((fnBefore / maxFn) * 90)))}%`;
         document.getElementById('ch2-simp-bar-after').style.width = `${Math.min(95, Math.max(10, Math.round((fnAfter / maxFn) * 90)))}%`;
       } else {
-        document.getElementById('ch2-simplicity-delta').textContent = 'Not measured';
+        setBadge('ch2-simplicity-delta', 'Not measured', 'warning');
         document.getElementById('ch2-simp-before').textContent = (fnBefore !== null && fnBefore !== undefined) ? `${fnBefore} LOC/fn` : 'Not measured';
         document.getElementById('ch2-simp-after').textContent = (fnAfter !== null && fnAfter !== undefined) ? `${fnAfter} LOC/fn` : 'Not measured';
         document.getElementById('ch2-simp-bar-before').style.width = '0%';
@@ -1239,9 +1244,12 @@
       if (parityRuns.length > 0) {
         const lp = parityRuns[parityRuns.length - 1];
         const pct = lp.seeds_tested > 0 ? ((lp.seeds_passed / lp.seeds_tested) * 100).toFixed(1) : '0.0';
+        const parityClean = lp.seeds_tested > 0 && lp.seeds_passed === lp.seeds_tested;
         document.getElementById('ch4-parity-badge').textContent = `${pct}% Output Parity`;
+        document.getElementById('ch4-parity-badge').className = `badge ${parityClean ? 'badge-success' : 'badge-warning'}`;
       } else {
         document.getElementById('ch4-parity-badge').textContent = 'Parity Not Measured';
+        document.getElementById('ch4-parity-badge').className = 'badge badge-warning';
       }
       parityRuns.forEach(pr => {
         const isClean = pr.seeds_passed === pr.seeds_tested;
