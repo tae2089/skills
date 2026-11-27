@@ -114,7 +114,7 @@ Measure the baseline. Use the median of at least 5 runs.
 | Linux | `/usr/bin/time -v {cmd}` | `Maximum resident set size (kbytes)`, divide by 1024 |
 | macOS | `/usr/bin/time -l {cmd}` | `maximum resident set size` in bytes, divide by 1048576 |
 
-For a long-running service, start it, replay a fixed request set with a load tool or a Go client, record total wall time for that set, and read peak RSS from `/proc/<pid>/status` (`VmHWM`) or `ps -o rss`.
+For a long-running service, start it, replay a fixed request set with a load tool or a Go client, record total wall time for that set, and read peak RSS from `VmHWM` in `/proc/<pid>/status` (Linux) after the replay, or start the service under `/usr/bin/time -v` or `-l` and stop it after the replay. `ps -o rss` reports current RSS, not peak. When sampling is the only option, record the sampled maximum and the sampling interval in `--notes`.
 
 ```bash
 T log-benchmark --telemetry "$L" --stage legacy_baseline \
@@ -223,7 +223,7 @@ Commit `default.pgo` with the source so CI builds stay reproducible.
 
 ## 5. Final Census, Story, Infographic
 
-1. Scan the Go module. The scanner skips `vendor/` and `testdata/`, counts only non-test `.go` files as code, and counts `Example` functions in `_test.go` files:
+1. Scan the Go module. The scanner skips `vendor/` and `testdata/`, counts only non-test `.go` files as code, and counts `Example` functions with an `// Output:` comment in `_test.go` files:
 
    ```bash
    T scan-codebase --telemetry "$L" --phase after --dir "{go_module_root}" \

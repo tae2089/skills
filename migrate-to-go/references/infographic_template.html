@@ -946,10 +946,12 @@
         || 'Progressive benchmark stages from legacy baseline to Go.';
 
       const benches = DATA.benchmarks || [];
-      if (benches.length >= 2) {
-        const baseBench = benches[0];
-        const finalBench = benches[benches.length - 1];
-        const speedup = Number(finalBench.speedup || (baseBench.wall_time_ms / Math.max(finalBench.wall_time_ms, 0.001)));
+      // Compare Go only against the legacy baseline; without it, speedup is unknown.
+      const baseBench = benches.find(x => x.stage === 'legacy_baseline');
+      const goBenches = benches.filter(x => x.stage !== 'legacy_baseline');
+      const finalBench = goBenches[goBenches.length - 1];
+      if (baseBench && finalBench) {
+        const speedup = baseBench.wall_time_ms / Math.max(finalBench.wall_time_ms, 0.001);
         // Below 1.0x the Go build is slower; never report a slowdown as "faster".
         const speedWord = speedup >= 1 ? 'faster' : 'slower';
         const runtimeChangePct = (speedup >= 1 ? (1 - 1 / speedup) : (1 / Math.max(speedup, 0.001) - 1)) * 100;
@@ -957,7 +959,7 @@
         document.getElementById('hero-speed-sub').textContent = `${runtimeChangePct.toFixed(1)}% ${speedWord} (${baseBench.wall_time_ms} → ${finalBench.wall_time_ms} ms)`;
       } else {
         document.getElementById('hero-speedup').textContent = 'Not measured';
-        document.getElementById('hero-speed-sub').textContent = 'Log benchmarks via log-benchmark';
+        document.getElementById('hero-speed-sub').textContent = 'Needs legacy_baseline and at least one Go stage';
         document.getElementById('hero-speed-grade').textContent = 'N/A';
       }
 
@@ -1047,7 +1049,7 @@
           <div>
             <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:8px;">
               <span style="font-size:12.5px; font-weight:700;">${escapeHtml(item.icon || '📊')} ${escapeHtml(item.title)}</span>
-              <span class="badge ${hasAfter ? 'badge-success' : 'badge-warning'}">${escapeHtml(item.delta_badge)}</span>
+              <span class="badge ${hasAfter && (!hasBefore || item.after_score >= item.before_score) ? 'badge-success' : 'badge-warning'}">${escapeHtml(item.delta_badge)}</span>
             </div>
             <div style="display:flex; align-items:center; justify-content:space-between; background:var(--bg-surface); border:1px solid var(--border-color); border-radius:9px; padding:8px 10px; margin-bottom:8px;">
               <div>
@@ -1265,7 +1267,8 @@
       } else {
         document.getElementById('ch5-pgo-badge').textContent = 'No Benchmarks Logged';
       }
-      const firstBenchMs = benches.length > 0 ? Math.max(0.001, benches[0].wall_time_ms) : 1.0;
+      const barBase = benches.find(x => x.stage === 'legacy_baseline') || benches[0];
+      const firstBenchMs = barBase ? Math.max(0.001, barBase.wall_time_ms) : 1.0;
       benches.forEach((b, idx) => {
         const timeRatioPct = Math.min(100, Math.max(10, Math.round((b.wall_time_ms / firstBenchMs) * 100)));
         const isFinal = idx === benches.length - 1;
@@ -1277,7 +1280,7 @@
             <strong>${escapeHtml(b.label)}</strong>
             <div style="display:flex; align-items:center; gap:8px;">
               <span class="mono" style="font-size:11.5px; color:var(--text-secondary);">${escapeHtml(b.wall_time_ms)} ms • ${escapeHtml(b.peak_rss_mb)} MB</span>
-              <span class="badge ${isFinal ? 'badge-success' : 'badge-primary'}">${b.speedup.toFixed(2)}x</span>
+              <span class="badge ${(b.speedup === null || b.speedup === undefined || b.speedup < 1) ? 'badge-warning' : (isFinal ? 'badge-success' : 'badge-primary')}">${(b.speedup === null || b.speedup === undefined) ? 'n/a' : `${Number(b.speedup).toFixed(2)}x`}</span>
             </div>
           </div>
           <div class="bar-track">

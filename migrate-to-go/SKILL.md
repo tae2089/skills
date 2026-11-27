@@ -64,7 +64,7 @@ Resolve these parameters:
 | Go module root | `{go_module_root}` | Directory with `go.mod`; `go/` in the legacy repository root unless the user names one |
 | Report output | `{output_dir}` | Same as `{workspace_dir}` unless the user names one |
 
-1. **Clone** (GitHub URL only): `git clone {github_url} ~/go_migrations/{repo_name}`, or inside the current workspace when the user asks.
+1. **Clone** (GitHub URL only): `git clone {github_url} ./{repo_name}` inside the current working directory, or another location the user names.
 2. **Init and scan**: run `telemetry.py init`, start the `discovery` bucket, and run `telemetry.py scan-codebase --phase before` on the legacy source directory.
 3. **Confirm and benchmark**: show the build command, `{baseline_run_command}`, and working directory. Wait for confirmation when Execution Contract item 1 requires it. Build in release mode, run a fixed representative workload, capture wall-clock time and peak RSS (MB), and log `--stage legacy_baseline`. For a long-running service, replay a fixed request set instead (see the guide).
 

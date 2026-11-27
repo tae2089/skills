@@ -275,6 +275,36 @@ def cmd_end_bucket(args: argparse.Namespace) -> None:
   print(f"[telemetry] Ended timer for bucket '{args.bucket}'.")
 
 
+_STRING_LITERAL = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`[^`]*`')
+_EXAMPLE_OUTPUT = re.compile(r"^\s*//\s*(?:unordered\s+)?output:", re.IGNORECASE)
+
+
+def code_only(line: str, comment_marker: str | None) -> str:
+  """Blank single-line string literals, then cut the trailing comment."""
+  text = _STRING_LITERAL.sub('""', line)
+  if comment_marker:
+    text = text.split(comment_marker, 1)[0]
+  return text
+
+
+def count_verified_examples(lines: list[str], example_pattern: re.Pattern) -> int:
+  """Count Example functions with an Output comment; go test runs only those."""
+  count = 0
+  in_example = False
+  verified = False
+  for line in lines:
+    if example_pattern.match(line):
+      in_example, verified = True, False
+      continue
+    if in_example:
+      if _EXAMPLE_OUTPUT.match(line):
+        verified = True
+      if line.startswith("}"):
+        count += int(verified)
+        in_example = False
+  return count
+
+
 def analyze_directory(root_dir: Path, is_go: bool) -> dict:
   if not root_dir.exists():
     raise TelemetryError(
@@ -319,7 +349,7 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
   # risks. Ordinary allocation (Java/TS "new") and constants are not hazards.
   c_hazards = re.compile(
       r"\b(?:malloc|calloc|realloc|free|delete|memcpy|memset|goto)\b|"
-      r"\bnew\s+\w+\s*\[|\*\s*\w+\s*=|->\w+|"
+      r"\bnew\s+\w+\s*\[|(?:^|[;{}]\s*)\*+\s*\w+\s*=(?!=)|->\w+|"
       r"\bstatic\s+(?!const\b|inline\b|void\b)\w+\s+\w+\s*[=;\[]"
   )
   hazard_patterns = {
@@ -345,7 +375,10 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
   # //go:linkname directive, and each assembly (.s) file. A plain
   # import "unsafe" is not counted, so it does not double the unsafe.X uses.
   # Comment lines count only //go:linkname, so prose about unsafe is ignored.
-  unsafe_ref_go = re.compile(r"\bunsafe\.\w+")
+  # unsafe.X, or alias.X after import alias "unsafe".
+  unsafe_ref_go = re.compile(r"\b(\w+)\.\w+")
+  unsafe_alias_go = re.compile(r'^(?:import\s+)?(?!import\b)(\w+)\s+"unsafe"')
+  py_doc_start = re.compile(r'^[rRuUbBfF]{0,2}("""|\'\'\')')
   unsafe_import_go = re.compile(
       r'^(?:import\s+)?(?:\.\s+"unsafe"|"C")\s*\)?\s*(?://.*)?$'
   )
@@ -368,20 +401,42 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
       is_go_test = is_go and fname.endswith("_test.go")
       if is_go_test:
         # Test files count runnable examples only; they are not production LOC.
-        for line in lines:
-          if example_pattern_go.match(line):
-            examples += 1
+        examples += count_verified_examples(lines, example_pattern_go)
         continue
 
       file_code = 0
       file_comment = 0
       in_block_comment = False
+      in_py_doc = None
       brace_depth = 0
+      unsafe_aliases = {"unsafe"}
+      suffix = fpath.suffix.lower()
+      is_py = suffix == ".py"
+      if suffix in {".py", ".sh", ".bash", ".r"}:
+        comment_marker = "#"
+      elif suffix in {".f", ".f90", ".f95", ".for"}:
+        comment_marker = "!"
+      else:
+        comment_marker = "//"
 
       for line in lines:
         stripped = line.strip()
         if not stripped:
           continue
+
+        # Python docstrings are documentation, not code.
+        if in_py_doc:
+          file_comment += 1
+          if in_py_doc in stripped:
+            in_py_doc = None
+          continue
+        if is_py:
+          doc = py_doc_start.match(stripped)
+          if doc:
+            file_comment += 1
+            if doc.group(1) not in stripped[doc.end():]:
+              in_py_doc = doc.group(1)
+            continue
 
         # Block comment handling
         if in_block_comment:
@@ -420,7 +475,8 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
 
         # Nesting depth estimation
         if fpath.suffix.lower() == ".py":
-          indent = len(line) - len(line.lstrip(" "))
+          expanded = line.expandtabs(4)
+          indent = len(expanded) - len(expanded.lstrip(" "))
           depth = indent // 4
           max_nesting = max(max_nesting, depth)
         else:
@@ -431,8 +487,13 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
         if is_go:
           if fn_pattern_go.match(line):
             fn_count += 1
-          code_part = stripped.split("//", 1)[0]
-          unsafe_usages += len(unsafe_ref_go.findall(code_part))
+          alias_match = unsafe_alias_go.match(stripped)
+          if alias_match:
+            unsafe_aliases.add(alias_match.group(1))
+          code_part = code_only(stripped, "//")
+          unsafe_usages += sum(
+              1 for q in unsafe_ref_go.findall(code_part) if q in unsafe_aliases
+          )
           if unsafe_import_go.match(stripped):
             unsafe_usages += 1
         else:
@@ -440,7 +501,7 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
             fn_count += 1
           pattern = hazard_patterns.get(fpath.suffix.lower())
           if pattern is not None:
-            hazards += len(pattern.findall(stripped))
+            hazards += len(pattern.findall(code_only(stripped, comment_marker)))
 
       file_total_loc = file_code + file_comment
       if file_total_loc > 0:
@@ -659,17 +720,28 @@ def cmd_log_benchmark(args: argparse.Namespace) -> None:
       else 99
   )
 
-  # Recompute speedups relative to first benchmark
-  if benches:
-    first_ms = max(0.001, float(benches[0]["wall_time_ms"]))
-    for b in benches:
-      b["speedup"] = round(first_ms / max(0.001, float(b["wall_time_ms"])), 2)
+  # Speedups are relative to the legacy baseline only; unknown without it.
+  base = next((b for b in benches if b["stage"] == "legacy_baseline"), None)
+  for b in benches:
+    b["speedup"] = (
+        round(
+            max(0.001, float(base["wall_time_ms"]))
+            / max(0.001, float(b["wall_time_ms"])),
+            2,
+        )
+        if base
+        else None
+    )
 
   data["benchmarks"] = benches
   save_telemetry(path, data)
   print(
       f"[telemetry] Logged benchmark '{args.stage}': {entry['wall_time_ms']} ms"
-      f" ({entry['speedup']}x)."
+      + (
+          f" ({entry['speedup']}x)."
+          if entry["speedup"] is not None
+          else " (speedup pending: log legacy_baseline)."
+      )
   )
 
 
@@ -768,10 +840,13 @@ def compute_derived_metrics(data: dict) -> None:
   after_c = census.get("after") or {}
 
   benches = data.get("benchmarks") or []
-  has_benches = len(benches) >= 2
+  base_b = next(
+      (b for b in benches if b.get("stage") == "legacy_baseline"), None
+  )
+  go_benches = [b for b in benches if b.get("stage") != "legacy_baseline"]
+  final_b = go_benches[-1] if go_benches else None
+  has_benches = base_b is not None and final_b is not None
   if has_benches:
-    base_b = benches[0]
-    final_b = benches[-1]
     base_ms = max(0.001, float(base_b.get("wall_time_ms", 0.0)))
     final_ms = max(0.001, float(final_b.get("wall_time_ms", 0.0)))
     speedup = round(base_ms / final_ms, 2)
