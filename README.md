@@ -27,6 +27,7 @@ AI 코딩 에이전트용 포터블 스킬 모음입니다. 각 스킬은 `SKILL
 | [`diagnosing-bugs`](diagnosing-bugs/SKILL.md) | 버그, 회귀, 플래키 테스트, 실패 테스트, 깨진 UI 흐름, 성능 저하를 증거 기반으로 진단할 때 |
 | [`domain-modeling`](domain-modeling/SKILL.md) | 도메인 용어, 글로서리, ADR, 컨텍스트 문서, 네이밍을 정렬할 때 |
 | [`flow-design`](flow-design/SKILL.md) | 새 로직의 분기, 부수효과, 순서 제약을 pseudocode나 Mermaid 다이어그램으로 고정하거나 기존 흐름을 문서화할 때 |
+| [`migrate-to-go`](migrate-to-go/SKILL.md) | 레거시 코드베이스(Python, Java/Kotlin, TypeScript/Node, C/C++ 등)를 측정 기반으로 Go로 이관하고 테스트·parity·pprof·PGO 결과를 인포그래픽으로 남길 때 |
 | [`oss-study`](oss-study/SKILL.md) | 오픈소스 코드베이스를 Diátaxis 기반 4가지 질문 모드로 구조화해 학습할 때 |
 | [`overengineering-review`](overengineering-review/SKILL.md) | 새 추상화가 후속 회귀를 3건 이상 유발하거나, 테스트 통과 후 커밋 전 영속 필드·인터페이스 메서드·라이프사이클 상태·호환성 분기·과한 테스트 매트릭스가 추가됐을 때 불필요한 복잡도를 검토할 때. 단순화가 명시적으로 요청되지 않는 한 read-only |
 | [`planning-grill`](planning-grill/SKILL.md) | 모호한 계획·결정을 실행 전에 한 번에 한 질문씩 캐물어 합의에 도달할 때. 사실은 직접 조사하고 결정만 사용자에게 넘김. 파일은 만들지 않음 |
@@ -233,5 +234,7 @@ If wrong: authed clients behind one shared IP throttle each other.
 `to-spec`도 같은 저장소의 `to-spec`을 따릅니다. 스펙 템플릿은 그대로 두고 세 곳만 이 저장소에 맞췄습니다 — `/setup-matt-pocock-skills`로 받던 트래커·라벨 어휘를 `.scratch/.tracker`에서 읽고, 게시 전 승인 단계를 넣고, 원격을 쓸 수 없을 때 `.scratch/<feature-slug>/spec.md`로 물러납니다.
 
 Interview → spec 분리는 Q00의 [`ouroboros`](https://github.com/Q00/ouroboros/blob/main/README.ko.md)에서 영향을 받았고, 이 저장소에서는 LLM 점수 대신 `planning-grill` → `to-spec` → `to-issues` 단계 분리로 적용했습니다.
+
+`migrate-to-go`는 Google의 [`google/skills`](https://github.com/google/skills) commit `6dc0d53`에 있는 `migrate-to-rust` 스킬(Apache-2.0)을 Go 대상으로 적응했습니다. `scripts/telemetry.py`와 `references/infographic_template.html`은 원본을 수정한 사본입니다.
 
 `compound-learning`은 [`tae2089/agent-team`](https://github.com/tae2089/agent-team)의 `recipe-agent-team-compound-learning` 스킬 commit `2354d37`을 agent-team CLI 의존 없이 포터블하게 적응했습니다.
