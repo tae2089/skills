@@ -30,7 +30,7 @@ Before starting a state-changing workload, verify that its database, queues, fil
 | `legacy_baseline` | Legacy program in release mode on the fixed workload |
 | `idiomatic_go` | First correct Go port, no performance work |
 | `optimized_go` | pprof-guided changes: fewer allocations, preallocated slices and maps, no interface boxing or reflection in hot loops, `strings.Builder` or `bytes.Buffer`, bounded worker pools, struct-of-arrays only where a profile shows cache misses |
-| `pgo` | `optimized_go` rebuilt with `default.pgo` (Go 1.21+) |
+| `pgo` | `optimized_go` rebuilt with `default.pgo` (Go 1.20+) |
 
 Run every stage on the same machine, same workload, same input. Report the median of at least 5 runs.
 
@@ -53,8 +53,7 @@ Every exported identifier has a godoc comment that starts with its name. Documen
 | Build | `go build ./...` | Success |
 | Vet | `go vet ./...` | `0` findings |
 | Lint | `staticcheck ./...` or `golangci-lint run` | `0` findings |
-| Tests with race detector | `go test -race -count=1 ./...` | `0` failures, `0` races |
-| Coverage | `go test -count=1 -coverprofile=cover.out ./...` then `go tool cover -func=cover.out` | `>= 90%` statements |
+| Tests, race detector, coverage | `go test -race -count=1 -json -coverprofile=cover.out ./...` then `go tool cover -func=cover.out` | `0` failures, `0` races, `>= 90%` statements |
 | Fuzz | `go test -run='^$' -fuzz=FuzzX -fuzztime=30s ./pkg` | No new crashers |
 
 Go reports statement coverage, not branch coverage. Store the statement percentage in `--coverage-pct` and say so in the report.
@@ -63,11 +62,11 @@ Count `lint_warnings` as `go vet` findings plus linter findings. Count `race_fai
 
 ### 1.7 Parity and determinism
 
-Run the legacy baseline and the Go binary side by side on `N` seeds or fixtures (default `N = 100` for seeded programs, every fixture for fixture-driven programs). Compare with a documented epsilon (`--max-abs-error`). Common Go divergence sources:
+Run the legacy baseline and the Go binary side by side on `N` seeds or fixtures (default `N = 100` for seeded programs, every fixture for fixture-driven programs). Compare within the epsilon documented in the blueprint and the harness configuration. Log the largest absolute difference actually observed with `--max-abs-error` (`0` for an exact match), not the epsilon itself. Common Go divergence sources:
 
 - **Fused multiply-add**: the Go spec lets the compiler fuse `x*y + z` into one rounding, and it does on some architectures such as arm64. Force separate rounding with an explicit conversion: `float64(x*y) + z`.
 - **PRNG**: `math/rand` and `math/rand/v2` do not match other languages' generators. Port the legacy algorithm (for example Mersenne Twister or Java's LCG) when outputs depend on random draws.
-- **Map iteration order**: Go randomizes it. Sort keys before output.
+- **Map iteration order**: Go randomizes it. When legacy output order is observable, reproduce the legacy enumeration order (for example, keep an ordered key slice). Sort keys only when the legacy code sorts or the output contract ignores order.
 - **Integer semantics**: division truncates toward zero, `%` takes the sign of the dividend, and fixed-size integers wrap on overflow.
 - **Text**: strings are UTF-8 bytes. `len(s)` counts bytes, not characters.
 - **Formatting**: `strconv.FormatFloat(f, 'g', -1, 64)` and `fmt` differ from other languages' default float printing. Match the legacy format explicitly.
@@ -109,7 +108,9 @@ T start-bucket --telemetry "$L" --bucket discovery
 T scan-codebase --telemetry "$L" --phase before --dir "{legacy_src_dir}"
 ```
 
-When resuming an interrupted migration, skip `init` and keep the existing file. `init` refuses to overwrite it; `--force` discards all recorded history.
+The legacy scan skips test files (`test_*.py`, `*_test.py`, `*.test.*` and `*.spec.*` JS/TS, `*Test.java`, `*Tests.kt`, and `__tests__/`), so both censuses compare production code. Point `--dir` at the production source when tests live elsewhere under other names.
+
+When resuming an interrupted migration, skip `init` and keep the existing file. `init` refuses to overwrite it; `--force` discards all recorded history. If the ledger still has an active bucket from the interrupted session, restart timing with `start-bucket --discard-active --bucket <name>`: it drops the open interval instead of counting the time between sessions. To credit work done in that interval, first run `end-bucket --bucket <active> --minutes <saved total + recovered minutes>`, where the saved total is the bucket's `_bucket_seconds` value in minutes. `--minutes` sets the bucket total and discards the open interval, so pass the sum, not only the recovered minutes. Then run `start-bucket --bucket <name>`.
 
 Measure the baseline. Use the median of at least 5 runs.
 
@@ -157,7 +158,7 @@ T log-test-run --telemetry "$L" --iteration 1 \
   --fix-applied "Used floor division helper; guarded cache with sync.RWMutex."
 ```
 
-Repeat after each fix, up to 5 iterations, targeting `--failed 0`, `--lint-warnings 0`, `--race-failures 0`, and `--coverage-pct >= 90`. Use `go test -json ./...` to count totals reliably.
+Repeat after each fix, up to 5 iterations, targeting `--failed 0`, `--lint-warnings 0`, `--race-failures 0`, and `--coverage-pct >= 90`. Take the counts from the same race-enabled run: add `-json` to it (`go test -race -count=1 -json -coverprofile=cover.out ./...`), count `pass` and `fail` test events, and treat a non-zero exit status with no failed test event (build or package failure) as a failure: for each package with a package-level `fail` event (no `Test` field) but no failed test event, add one to both `--total` and `--failed`, and name the package in `--failures-summary`. If the command exits non-zero before any package `fail` event (for example `-race requires cgo`), add one command-level failure to both `--total` and `--failed`, put the diagnostic in `--failures-summary`, and omit `--coverage-pct` and `--race-failures` because they were not measured. A separate non-race run can include different build-tagged files.
 
 ### Step E: A/B parity (`parity`)
 
@@ -192,11 +193,11 @@ T start-bucket --telemetry "$L" --bucket pgo_bench
 
 3. Fix the top hot spots one at a time. Re-run tests, race detector, and parity after each change.
 4. Compare with `benchstat before.txt after.txt` when `golang.org/x/perf/cmd/benchstat` is available.
-5. Build with `go build -pgo=off` and measure the binary on the baseline workload, then log `--stage optimized_go`. A `default.pgo` left from an earlier run would otherwise apply PGO to this stage. Build `idiomatic_go` with `-pgo=off` for the same reason.
+5. Build with `go build -pgo=off -o bin/{binary} ./cmd/{binary}` and measure that binary on the baseline workload, then log `--stage optimized_go`. A `default.pgo` left from an earlier run would otherwise apply PGO to this stage. Build `idiomatic_go` with `-pgo=off` for the same reason. Go releases before 1.20 have no `-pgo` flag and never apply a profile: omit `-pgo=off` there.
 
 ### 4.2 Go Profile-Guided Optimization (`pgo`)
 
-Requires Go 1.21 or later (`go version`). If the toolchain is older, log `pgo` as omitted in `--notes` of `optimized_go` and report it.
+Requires Go 1.20 or later (`go version`). Go 1.20 ships PGO as a preview with `-pgo=off` as the default, so pass the profile explicitly there (step 3). If the toolchain is older than 1.20, log `pgo` as omitted in `--notes` of `optimized_go` and report it.
 
 1. Collect a CPU profile of the representative workload from the `optimized_go` binary:
    - Batch or CLI: add a `-cpuprofile` flag that calls `pprof.StartCPUProfile`, or use the benchmark profile from 4.1.
@@ -207,13 +208,17 @@ Requires Go 1.21 or later (`go version`). If the toolchain is older, log `pgo` a
    go tool pprof -proto run1.pprof run2.pprof run3.pprof > cmd/{binary}/default.pgo
    ```
 
-3. Rebuild. `-pgo=auto` is the default and picks up `default.pgo` in the main package directory:
+3. Rebuild. On Go 1.21 and later, `-pgo=auto` is the default and picks up `default.pgo` in the main package directory. On Go 1.20, add `-pgo=cmd/{binary}/default.pgo` to this command:
 
    ```bash
    go build -o bin/{binary} ./cmd/{binary}
    ```
 
-4. Re-run tests, race detector, and parity on the PGO build.
+4. Re-run tests, race detector, and parity on the PGO build. `-pgo=auto` applies a main package's profile only when building that main package, so test targets for other packages would run without it. Pass the profile explicitly, and use this run as the final test log when the PGO binary is the final benchmarked build:
+
+   ```bash
+   go test -pgo=cmd/{binary}/default.pgo -race -count=1 -json -coverprofile=cover.out ./...
+   ```
 5. Measure the binary on the baseline workload and log:
 
    ```bash

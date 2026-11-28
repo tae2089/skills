@@ -7,7 +7,7 @@ Read during Stage 0 or Stage 1 when the legacy code is Java or Kotlin on the JVM
 | JVM | Go | Parity risk |
 | --- | --- | --- |
 | `int` is 32-bit, `long` 64-bit, both wrap | `int` is 64-bit on 64-bit platforms | Use `int32` where the legacy code relies on 32-bit wrap or hashing |
-| `>>>` unsigned shift | No `>>>` | Convert to `uint32` or `uint64` before `>>` |
+| `>>>` unsigned shift | No `>>>` | Convert to `uint32` or `uint64` before `>>`, and mask the distance like the JVM: `int32(uint32(x) >> (n & 31))`, `int64(uint64(x) >> (n & 63))`. Go does not mask, so `uint32(1) >> 32` is `0` where Java `1 >>> 32` is `1`. The JVM masks `<<` and `>>` distances the same way |
 | `char` is UTF-16 code unit, `String.length()` counts units | `string` is UTF-8 bytes | Match surrogate-pair behavior when indexes are exposed in output |
 | `Math.round` is `floor(x + 0.5)`, so halves round toward +Infinity | `math.Round` rounds half away from zero | Differs for negative halves (`-2.5` gives `-2` vs `-3`); port the exact rule |
 | `BigDecimal` | No built-in decimal | Use `int64` minor units or `math/big`; never `float64` for money |

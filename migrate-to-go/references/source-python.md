@@ -11,7 +11,7 @@ Read during Stage 0 or Stage 1 when the legacy code is Python.
 | `a % b` takes the divisor's sign | `%` takes the dividend's sign | Port a `floorMod` helper |
 | `round()` rounds half to even | `math.Round` rounds half away from zero | Use `math.RoundToEven` |
 | `str` indexes code points | `string` indexes bytes | Use `[]rune` or `utf8` when indexing or slicing by character |
-| `dict` keeps insertion order | `map` order is random | Keep an ordered key slice, or sort before output |
+| `dict` keeps insertion order | `map` order is random | Keep an ordered key slice wherever iteration or serialized output is observable. Sort only where the legacy code sorts or the output contract ignores key order |
 | `random` is Mersenne Twister | `math/rand` uses other algorithms | Port MT19937 when outputs depend on draws |
 | `json.dumps` keeps insertion order, `", "` separators | `encoding/json` sorts map keys, compact output | Use structs with field order, match separators explicitly |
 | `float` repr shortest round-trip | `fmt` `%v` is similar but exponents differ | Compare parsed numbers, not strings, or format explicitly |
