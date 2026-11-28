@@ -11,7 +11,7 @@ Read during Stage 0 or Stage 1 when the legacy code is Java or Kotlin on the JVM
 | `char` is UTF-16 code unit, `String.length()` counts units | `string` is UTF-8 bytes | Match surrogate-pair behavior when indexes are exposed in output |
 | `Math.round` is `floor(x + 0.5)`, so halves round toward +Infinity | `math.Round` rounds half away from zero | Differs for negative halves (`-2.5` gives `-2` vs `-3`); port the exact rule |
 | `BigDecimal` | No built-in decimal | Use `int64` minor units or `math/big`; never `float64` for money |
-| `HashMap` order is unspecified but stable per run | `map` order is random per iteration | Sort before output |
+| `HashMap` order is unspecified but stable per run | `map` order is random per iteration | Reproduce the legacy output order when it is observable; sort only when the legacy code sorts or the contract ignores order |
 | `java.util.Random` LCG | `math/rand` uses other algorithms | Port the 48-bit LCG when outputs depend on draws |
 | `Instant`, `ZonedDateTime` | `time.Time` | Map time zones and truncation explicitly |
 | `String.format("%.2f")` uses `HALF_UP` | `fmt` uses round-half-even on the binary value | Compare within epsilon, or port decimal formatting |
