@@ -14,12 +14,15 @@ infographic from references/infographic_template.html.
 """
 
 import argparse
+import codecs
 import datetime
 import json
+import math
 import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 import time
 
 BUCKET_META = {
@@ -63,6 +66,8 @@ LEGACY_EXTS = {
     ".jsx",
     ".mjs",
     ".cjs",
+    ".mts",
+    ".cts",
 }
 GO_EXTS = {".go"}
 
@@ -91,6 +96,21 @@ def grade_from_score(score: int | None) -> str:
   return "F"
 
 
+def finite_number(raw, flag: str, low: float, high: float | None = None) -> float:
+  """Parse a CLI number; reject NaN, infinity, and values outside [low, high]."""
+  val = float(raw)
+  if not math.isfinite(val) or val < low or (high is not None and val > high):
+    bound = f"between {low:g} and {high:g}" if high is not None else f"at least {low:g}"
+    raise TelemetryError(f"{flag} must be a finite number {bound}.")
+  return val
+
+
+def format_ms(val) -> str:
+  """Show 2 decimals, but keep 2 significant digits below 0.01."""
+  num = float(val)
+  return str(round(num, 2)) if num == 0 or abs(num) >= 0.01 else f"{num:.2g}"
+
+
 def clamp_score(val: float, low: int = 0, high: int = 100) -> int:
   return max(low, min(high, int(round(val))))
 
@@ -105,6 +125,11 @@ def load_telemetry(path: Path) -> dict:
   try:
     with path.open("r", encoding="utf-8") as f:
       data = json.load(f)
+  except UnicodeDecodeError as exc:
+    raise TelemetryError(
+        f"Telemetry file '{path}' is not UTF-8 encoded: {exc}. Save it as"
+        " UTF-8."
+    ) from exc
   except json.JSONDecodeError as exc:
     raise TelemetryError(
         f"Malformed JSON in telemetry file '{path}': {exc}. Re-initialize with"
@@ -118,14 +143,64 @@ def load_telemetry(path: Path) -> dict:
     raise TelemetryError(
         f"Telemetry file '{path}' must contain a top-level JSON object."
     )
+  census = data.get("census")
+  if (
+      not isinstance(data.get("project_name"), str)
+      or not isinstance(data.get("_bucket_seconds"), dict)
+      or not isinstance(census, dict)
+      or not isinstance(census.get("before"), dict)
+      or not isinstance(census.get("after"), dict)
+  ):
+    raise TelemetryError(
+        f"'{path}' is not a migration telemetry ledger (missing project_name,"
+        " _bucket_seconds, or census). Pass the file created by"
+        " 'telemetry.py init'."
+    )
   return data
 
 
+def stage_sibling(path: Path, text: str) -> str:
+  """Write text to a temp file next to path, with the mode path should get.
+
+  mkstemp creates 0600 files; keep an existing file's mode, or the
+  umask default for a new one, so the swap does not change permissions.
+  """
+  if path.exists():
+    mode = path.stat().st_mode & 0o777
+  else:
+    umask = os.umask(0)
+    os.umask(umask)
+    mode = 0o666 & ~umask
+  fd, tmp_name = tempfile.mkstemp(
+      prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+  )
+  try:
+    os.fchmod(fd, mode)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+      f.write(text)
+  except BaseException:
+    Path(tmp_name).unlink(missing_ok=True)
+    raise
+  return tmp_name
+
+
 def save_telemetry(path: Path, data: dict) -> None:
+  write_ledger_text(path, json.dumps(data, indent=2))
+
+
+def write_ledger_text(path: Path, text: str) -> None:
+  # Replace the link target, not a symlink, so links keep pointing at it.
+  path = Path(os.path.realpath(path))
   try:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as f:
-      json.dump(data, f, indent=2)
+    # Write a sibling temp file, then swap it in, so a failed write never
+    # truncates the existing ledger.
+    tmp_name = stage_sibling(path, text)
+    try:
+      os.replace(tmp_name, path)
+    except BaseException:
+      Path(tmp_name).unlink(missing_ok=True)
+      raise
   except OSError as exc:
     raise TelemetryError(
         f"Unable to write telemetry file '{path}': {exc}"
@@ -250,6 +325,9 @@ def cmd_start_bucket(args: argparse.Namespace) -> None:
   path = Path(args.telemetry)
   data = load_telemetry(path)
   now = time.time()
+  if getattr(args, "discard_active", False):
+    # An interrupted session's open interval is unverified; drop it.
+    data["_active_bucket"] = None
   close_active_bucket(data, now)
   data["_active_bucket"] = {"name": args.bucket, "started_at": now}
   save_telemetry(path, data)
@@ -275,13 +353,30 @@ def cmd_end_bucket(args: argparse.Namespace) -> None:
   close_active_bucket(data, now)
   if args.minutes is not None:
     data.setdefault("_bucket_seconds", {})[args.bucket] = (
-        float(args.minutes) * 60.0
+        finite_number(args.minutes, "--minutes", 0.0) * 60.0
     )
   save_telemetry(path, data)
   print(f"[telemetry] Ended timer for bucket '{args.bucket}'.")
 
 
 _STRING_LITERAL = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`[^`]*`')
+_PY_INLINE_SCAN = re.compile(
+    r'"""(?:\\.|[^\\])*?"""|\'\'\'(?:\\.|[^\\])*?\'\'\''
+    r'|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|#.*'
+)
+
+
+def blank_py_inline_triples(code: str) -> str:
+  """Blank closed triple-quoted strings, skipping quotes and comments."""
+  return _PY_INLINE_SCAN.sub(
+      lambda m: '""' if m.group(0)[:3] in ('"""', "'''") else m.group(0),
+      code,
+  )
+
+
+_STRING_LITERAL_TS = re.compile(
+    r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`(?:\\.|[^`\\])*`'
+)
 _BACKTICK_SCAN = re.compile(
     r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`[^`]*`|//|(`)'
 )
@@ -290,29 +385,243 @@ _BACKTICK_SCAN_TS = re.compile(
     r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`(?:\\.|[^`\\])*`|//|(`)'
 )
 _TEMPLATE_CLOSE_TS = re.compile(r"(?:\\.|[^`\\])*`")
+_CPP_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp"}
+_CPP_DIGIT_SEPARATOR = re.compile(r"(?<=[0-9A-Fa-f])'(?=[0-9A-Fa-f])")
+_LEGACY_TEST_FILE = re.compile(
+    r"^test_\w+\.py$|_test\.py$|\.(?:test|spec)\.[cm]?[jt]sx?$|"
+    r"Tests?\.(?:java|kt)$"
+)
 _EXAMPLE_OUTPUT = re.compile(r"^\s*//\s*(?:unordered\s+)?output:", re.IGNORECASE)
+_EXAMPLE_OUTPUT_BLOCK = re.compile(
+    r"^/\*\s*(?:unordered\s+)?output:", re.IGNORECASE
+)
 
 
-def code_only(line: str, comment_marker: str | None) -> str:
+_PY_STRING_SCAN = re.compile(
+    r'("""|\'\'\')|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|#'
+)
+
+
+def find_py_triple_close(text: str, delim: str, pos: int = 0) -> int:
+  """Index of the closing triple quote at or after pos, honoring escapes."""
+  i = pos
+  while i < len(text):
+    if text[i] == "\\":
+      i += 2
+    elif text.startswith(delim, i):
+      return i
+    else:
+      i += 1
+  return -1
+
+
+def open_py_triple_quote(code: str) -> tuple[str, int] | None:
+  """Return (delimiter, start index) of a triple-quoted string left open."""
+  pos = 0
+  while True:
+    m = _PY_STRING_SCAN.search(code, pos)
+    if not m or m.group(0) == "#":
+      return None
+    pos = m.end()
+    if m.group(1):
+      close = find_py_triple_close(code, m.group(1), pos)
+      if close == -1:
+        return m.group(1), m.start()
+      pos = close + 3
+
+
+def strip_block_comments(
+    text: str, in_block: bool, literal: re.Pattern, stop_at_backtick: bool
+) -> tuple[str, bool]:
+  """Remove /* */ comments outside string literals; keep code on both sides.
+
+  With stop_at_backtick, an unclosed backtick starts a multi-line raw string
+  or template literal, so the rest of the line is data, not a comment.
+  """
+  if in_block:
+    end = text.find("*/")
+    if end == -1:
+      return "", True
+    text = text[end + 2 :]
+  token = re.compile(literal.pattern + r"|//|/\*|`")
+  kept: list[str] = []
+  pos = 0
+  while True:
+    m = token.search(text, pos)
+    if not m or m.group(0) == "//" or (stop_at_backtick and m.group(0) == "`"):
+      kept.append(text[pos:])
+      return "".join(kept), False
+    if m.group(0) == "/*":
+      kept.append(text[pos : m.start()] + " ")
+      end = text.find("*/", m.end())
+      if end == -1:
+        return "".join(kept), True
+      pos = end + 2
+      continue
+    kept.append(text[pos : m.end()])
+    pos = m.end()
+
+
+def is_one_line_fn(code_text: str) -> bool:
+  """A header line whose parameters closed and whose body follows inline."""
+  if code_text.count("(") != code_text.count(")"):
+    return False
+  return has_inline_body(code_text)
+
+
+def has_inline_body(code_text: str) -> bool:
+  """True when a body ("{" or "=") follows the first ")" that closes a list.
+
+  Using the first closing parenthesis keeps calls inside an inline body
+  (`{ println("ok") }`) from hiding the body opener.
+  """
+  arrow = code_text.find("=>")
+  if arrow != -1 and code_text[arrow + 2 :].strip():
+    return True
+  depth = 0
+  for i, ch in enumerate(code_text):
+    if ch == "(":
+      depth += 1
+    elif ch == ")":
+      depth -= 1
+      if depth <= 0:
+        tail = code_text[i + 1 :]
+        return "{" in tail or "=" in tail
+  return False
+
+
+_GO_IMPORT_PATH = re.compile(r'"((?:\\.|[^"\\])*)"|`([^`]*)`')
+
+
+def normalize_go_import_spec(spec: str) -> str:
+  """Rewrite the spec's path literal as its plain double-quoted value."""
+  m = _GO_IMPORT_PATH.search(spec)
+  if not m:
+    return spec
+  path = m.group(2)
+  if path is None:
+    try:
+      path = codecs.decode(
+          m.group(1).encode("latin-1", "backslashreplace"), "unicode_escape"
+      )
+    except (UnicodeDecodeError, ValueError):
+      return spec
+  return f'{spec[: m.start()]}"{path}"{spec[m.end():]}'
+
+
+def _template_expressions(body: str) -> list[str]:
+  """Return the ${...} expressions of a template literal body."""
+  exprs = []
+  i = 0
+  while True:
+    start = body.find("${", i)
+    if start == -1:
+      return exprs
+    depth, j, quote = 1, start + 2, None
+    while j < len(body) and depth:
+      ch = body[j]
+      if quote:
+        if ch == "\\":
+          j += 1
+        elif ch == quote:
+          quote = None
+      elif ch in "\"'":
+        quote = ch
+      elif ch == "{":
+        depth += 1
+      elif ch == "}":
+        depth -= 1
+      j += 1
+    if depth:
+      return exprs
+    exprs.append(body[start + 2 : j - 1])
+    i = j
+
+
+def _blank_ts_literal(m: re.Match) -> str:
+  """Blank a JS/TS literal; ${...} inside a template literal stays code."""
+  lit = m.group(0)
+  if not lit.startswith("`"):
+    return '""'
+  return '""' + "".join(
+      " " + _STRING_LITERAL_TS.sub(_blank_ts_literal, e)
+      for e in _template_expressions(lit[1:-1])
+  )
+
+
+def code_only(
+    line: str, comment_marker: str | None, escaped_backticks: bool = False
+) -> str:
   """Blank single-line string literals, then cut the trailing comment."""
-  text = _STRING_LITERAL.sub('""', line)
+  if escaped_backticks:
+    text = _STRING_LITERAL_TS.sub(_blank_ts_literal, line)
+  else:
+    text = _STRING_LITERAL.sub('""', line)
   if comment_marker:
     text = text.split(comment_marker, 1)[0]
   return text
 
 
+_EXAMPLE_SCAN = re.compile(
+    r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//|/\*|(`)'
+)
+
+
 def count_verified_examples(lines: list[str], example_pattern: re.Pattern) -> int:
-  """Count Example functions with an Output comment; go test runs only those."""
+  """Count Example functions with an Output comment; go test runs only those.
+
+  Lines that start inside a raw string or block comment are data, so an
+  Output marker there does not count.
+  """
   count = 0
   in_example = False
   verified = False
+  in_group = False
+  closer = None  # "`" inside a raw string, "*/" inside a block comment
   for line in lines:
+    starts_inside = closer is not None
+    comment_at = None
+    block_at = None
+    pos = 0
+    while True:
+      if closer is not None:
+        end = line.find(closer, pos)
+        if end == -1:
+          break
+        pos, closer = end + len(closer), None
+        continue
+      m = _EXAMPLE_SCAN.search(line, pos)
+      if not m:
+        break
+      if m.group(0) == "//":
+        comment_at = m.start()
+        break
+      if m.group(1):
+        closer = "`"
+      elif m.group(0) == "/*":
+        closer = "*/"
+        if block_at is None:
+          block_at = m.start()
+      pos = m.end()
+    if starts_inside:
+      continue
     if example_pattern.match(line):
-      in_example, verified = True, False
+      in_example, verified, in_group = True, False, False
       continue
     if in_example:
-      if _EXAMPLE_OUTPUT.match(line):
-        verified = True
+      # go/doc reads expected output from the body's final comment group.
+      # Adjacent comment lines form one group; a comment after code on the
+      # same line, or after a blank line, starts its own group.
+      if block_at is not None:
+        if not in_group or line[:block_at].strip():
+          verified = bool(_EXAMPLE_OUTPUT_BLOCK.match(line[block_at:]))
+        in_group = not line[:block_at].strip()
+      if comment_at is not None:
+        if not in_group or line[:comment_at].strip():
+          verified = bool(_EXAMPLE_OUTPUT.match(line[comment_at:]))
+        in_group = not line[:comment_at].strip()
+      elif block_at is None:
+        in_group = False
       if line.startswith("}"):
         count += int(verified)
         in_example = False
@@ -320,20 +629,20 @@ def count_verified_examples(lines: list[str], example_pattern: re.Pattern) -> in
 
 
 def analyze_directory(root_dir: Path, is_go: bool) -> dict:
-  if not root_dir.exists():
+  if not root_dir.is_dir():
     raise TelemetryError(
-        f"Directory to scan does not exist: '{root_dir}'. Pass a valid"
+        f"Directory to scan does not exist or is not a directory: '{root_dir}'. Pass a valid"
         " source directory to 'scan-codebase --dir'."
     )
   exts = GO_EXTS if is_go else LEGACY_EXTS
-  skip_dirs = {
+  # build, dist, out, and target are ordinary Go package names that
+  # `go test ./...` compiles, so only legacy scans skip them.
+  skip_dirs = set() if is_go else {"target", "build", "dist", "out"}
+  skip_dirs |= {
       ".git",
-      "target",
-      "build",
-      "dist",
-      "out",
       "vendor",
       "testdata",
+      "__tests__",
       "node_modules",
       ".gradle",
       ".venv",
@@ -346,13 +655,15 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
   examples = 0
   max_nesting = 0
   fn_count = 0
+  fn_code = 0
   hazards = 0
   unsafe_usages = 0
 
   fn_pattern_go = re.compile(r"^func\s+(?:\([^)]*\)\s*)?\w+")
-  example_pattern_go = re.compile(r"^func\s+Example\w*\s*\(\s*\)")
+  example_pattern_go = re.compile(r"^func\s+Example(?![a-z])\w*\s*\(\s*\)")
   fn_pattern_legacy = re.compile(
-      r"^\s*(?:[\w:<>~*&\s]+)\s+\w+\s*\([^;]*\)\s*(?:const)?\s*\{|"
+      r"^\s*(?!(?:else|return|throw|new|case|do)\b)[\w:<>~*&][\w:<>~*&\s]*\s+"
+      r"(?!(?:if|for|while|switch|catch|return|sizeof)\b)\w+\s*\([^;]*\)\s*(?:const)?\s*\{|"
       r"^\s*(?:async\s+)?def\s+\w+\s*\(|"
       r"^\s*(?:export\s+)?(?:async\s+)?function\s+\w+|"
       r"^\s*(?:(?:private|public|internal|protected|override|suspend)\s+)*fun\s+\w+|"
@@ -368,7 +679,7 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
       r"^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*(?::[^=]+)?=\s*"
       r"(?:async\s+)?(?:\([^)]*\)|\w+)\s*(?::\s*[^=]+)?=>"
   )
-  ts_suffixes = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}
+  ts_suffixes = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"}
   # Per-language hazards: constructs that hide memory, shared-state, or type
   # risks. Ordinary allocation (Java/TS "new") and constants are not hazards.
   c_hazards = re.compile(
@@ -394,6 +705,7 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
   for alias, base in {
       ".f90": ".f", ".f95": ".f", ".for": ".f", ".kts": ".kt",
       ".tsx": ".ts", ".js": ".ts", ".jsx": ".ts", ".mjs": ".ts", ".cjs": ".ts",
+      ".mts": ".ts", ".cts": ".ts",
   }.items():
     hazard_patterns[alias] = hazard_patterns[base]
   # Go escape hatches that bypass memory or type safety.
@@ -403,17 +715,20 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
   # import "unsafe" is not counted, so it does not double the unsafe.X uses.
   # Comment lines count only //go:linkname, so prose about unsafe is ignored.
   # unsafe.X, or alias.X after import alias "unsafe".
-  unsafe_ref_go = re.compile(r"\b(\w+)\.\w+")
-  unsafe_alias_go = re.compile(
-      r'^(?:import\s+)?(?:(?!import\b)(\w+)\s+)?"unsafe"'
-  )
+  unsafe_ref_go = re.compile(r"\b(\w+)\s*\.\s*\w+")
+  unsafe_alias_go = re.compile(r'^(?:(\w+)\s*)?(?:"unsafe"|`unsafe`)$')
+  import_open_go = re.compile(r"^import\s*\((.*)$")
   py_doc_start = re.compile(r'^[rRuUbBfF]{0,2}("""|\'\'\')')
   unsafe_import_go = re.compile(
-      r'^(?:import\s+)?(?:\.\s+"unsafe"|"C")\s*\)?\s*(?://.*)?$'
+      r'^(?:\.\s*(?:"unsafe"|`unsafe`)|"C"|`C`)$'
   )
   linkname_pattern_go = re.compile(r"^//go:linkname\b")
+  fortran_end = re.compile(r"^end(?:\s+(?:subroutine|function)\b.*)?$", re.I)
 
-  for dirpath, dirnames, filenames in os.walk(root_dir):
+  def walk_error(exc: OSError) -> None:
+    raise TelemetryError(f"Unable to scan '{exc.filename}': {exc.strerror}") from exc
+
+  for dirpath, dirnames, filenames in os.walk(root_dir, onerror=walk_error):
     dirnames[:] = [d for d in dirnames if d not in skip_dirs]
     for fname in filenames:
       fpath = Path(dirpath) / fname
@@ -424,10 +739,14 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
         continue
       try:
         lines = fpath.read_text(encoding="utf-8", errors="ignore").splitlines()
-      except OSError:
-        continue
+      except OSError as exc:
+        raise TelemetryError(f"Unable to read '{fpath}': {exc}") from exc
 
       is_go_test = is_go and fname.endswith("_test.go")
+      if not is_go and _LEGACY_TEST_FILE.search(fname):
+        # Legacy tests are not ported production code; exclude them so the
+        # before/after census compares production LOC on both sides.
+        continue
       if is_go_test:
         # Test files count runnable examples only; they are not production LOC.
         examples += count_verified_examples(lines, example_pattern_go)
@@ -437,11 +756,15 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
       file_comment = 0
       in_block_comment = False
       in_py_doc = None
+      in_py_string = None
+      fn_stack: list[list] = []
       brace_depth = 0
       unsafe_aliases = set()
       in_import_block = False
+      pending_selector = False  # previous code line ended with "unsafe."
       suffix = fpath.suffix.lower()
       is_py = suffix == ".py"
+      is_fortran = suffix in {".f", ".f90", ".f95", ".for"}
       if suffix in {".py", ".sh", ".bash", ".r"}:
         comment_marker = "#"
       elif suffix in {".f", ".f90", ".f95", ".for"}:
@@ -453,18 +776,40 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
       backtick_scan = _BACKTICK_SCAN if is_go else _BACKTICK_SCAN_TS
       # Only C-family languages have /* */ block comments.
       has_block_comments = comment_marker == "//"
+      block_literal = (
+          _STRING_LITERAL_TS if suffix in ts_suffixes else _STRING_LITERAL
+      )
       in_backtick = False
 
       for line in lines:
         stripped = line.strip()
         if not stripped:
           continue
+        if suffix in _CPP_SUFFIXES:
+          # C++14 digit separators (1'000) are not character literals.
+          stripped = _CPP_DIGIT_SEPARATOR.sub("", stripped)
 
         # Lines inside a multi-line backtick string are code, but their
         # content is data: skip comment, nesting, and pattern checks until the
         # closing backtick, then parse any trailing code on the closing line.
         code_source = None
-        if in_backtick:
+        closed_py_string = False
+        if in_py_string:
+          # Lines inside a multi-line string are code whose content is data.
+          close_idx = find_py_triple_close(stripped, in_py_string)
+          if close_idx == -1:
+            file_code += 1
+            fn_code += len(fn_stack)
+            continue
+          remainder = stripped[close_idx + 3 :].strip()
+          in_py_string = None
+          closed_py_string = True
+          if not remainder:
+            file_code += 1
+            fn_code += len(fn_stack)
+            continue
+          code_source = remainder
+        elif in_backtick:
           if is_go:
             close_idx = stripped.find("`")
           else:
@@ -472,11 +817,18 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
             close_idx = close.end() - 1 if close else -1
           if close_idx == -1:
             file_code += 1
+            fn_code += len(fn_stack)
             continue
           in_backtick = False
           remainder = stripped[close_idx + 1 :].strip()
+          if has_block_comments and "/*" in remainder:
+            remainder, in_block_comment = strip_block_comments(
+                remainder, False, block_literal, tracks_backticks
+            )
+            remainder = remainder.strip()
           if not remainder:
             file_code += 1
+            fn_code += len(fn_stack)
             continue
           code_source = remainder
 
@@ -484,29 +836,26 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
           # Python docstrings are documentation, not code.
           if in_py_doc:
             file_comment += 1
-            if in_py_doc in stripped:
+            if find_py_triple_close(stripped, in_py_doc) != -1:
               in_py_doc = None
             continue
           if is_py:
             doc = py_doc_start.match(stripped)
             if doc:
               file_comment += 1
-              if doc.group(1) not in stripped[doc.end():]:
+              if find_py_triple_close(stripped, doc.group(1), doc.end()) == -1:
                 in_py_doc = doc.group(1)
               continue
 
-          # Block comment handling
-          if in_block_comment:
-            file_comment += 1
-            if "*/" in stripped:
-              in_block_comment = False
-            continue
-
-          if has_block_comments and stripped.startswith("/*"):
-            file_comment += 1
-            if "*/" not in stripped[2:]:
-              in_block_comment = True
-            continue
+          # Block comments: keep code before and after them on the line.
+          if has_block_comments and (in_block_comment or "/*" in stripped):
+            stripped, in_block_comment = strip_block_comments(
+                stripped, in_block_comment, block_literal, tracks_backticks
+            )
+            stripped = stripped.strip()
+            if not stripped:
+              file_comment += 1
+              continue
 
           if is_go:
             if stripped.startswith("//"):
@@ -515,7 +864,10 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
                 unsafe_usages += 1
               continue
           else:
-            if stripped.startswith(comment_marker):
+            # Fixed-form Fortran marks comment cards in column one.
+            if stripped.startswith(comment_marker) or (
+                suffix in {".f", ".for"} and line[:1] in "cC*"
+            ):
               file_comment += 1
               continue
           code_source = stripped
@@ -531,41 +883,124 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
               in_backtick = True
               code_source = code_source[: m.start()]
               break
-        code_text = code_only(code_source, comment_marker)
+        if is_py:
+          opened = open_py_triple_quote(code_source)
+          if opened:
+            in_py_string, start = opened
+            code_source = code_source[:start]
+          # Closed triple-quoted strings on one line are data, too.
+          code_source = blank_py_inline_triples(code_source)
+        code_text = code_only(
+            code_source, comment_marker, suffix in ts_suffixes
+        )
 
         # Nesting depth estimation
-        if fpath.suffix.lower() == ".py":
+        depth_before = brace_depth
+        indent = 0
+        if is_py:
           expanded = line.expandtabs(4)
           indent = len(expanded) - len(expanded.lstrip(" "))
           depth = indent // 4
           max_nesting = max(max_nesting, depth)
+          # A Python function ends at the first code line not indented past
+          # it, once its signature's parentheses have closed.
+          # A line that closes a multi-line string keeps the string's indent.
+          if fn_stack and fn_stack[-1][1] > 0:
+            fn_stack[-1][1] += code_text.count("(") - code_text.count(")")
+          elif not closed_py_string:
+            while fn_stack and indent <= fn_stack[-1][0]:
+              fn_stack.pop()
         else:
           brace_depth += code_text.count("{") - code_text.count("}")
           brace_depth = max(0, brace_depth)
           max_nesting = max(max_nesting, brace_depth)
 
+        # Function size counts only lines inside recognized function spans.
         if is_go:
-          if fn_pattern_go.match(line):
-            fn_count += 1
-          if stripped.startswith("import ("):
-            in_import_block = True
-          elif in_import_block and stripped.startswith(")"):
-            in_import_block = False
-          in_import = in_import_block or stripped.startswith("import ")
-          alias_match = in_import and unsafe_alias_go.match(stripped)
-          if alias_match:
-            unsafe_aliases.add(alias_match.group(1) or "unsafe")
-          code_part = code_text
-          unsafe_usages += sum(
-              1 for q in unsafe_ref_go.findall(code_part) if q in unsafe_aliases
-          )
-          if unsafe_import_go.match(stripped):
-            unsafe_usages += 1
+          is_fn = bool(fn_pattern_go.match(line))
         else:
-          if fn_pattern_legacy.match(line) or (
+          is_fn = bool(fn_pattern_legacy.match(line) or (
               suffix in ts_suffixes and fn_pattern_ts.match(line)
-          ):
-            fn_count += 1
+          ))
+        if is_fn:
+          fn_count += 1
+          if is_py:
+            parens = code_text.count("(") - code_text.count(")")
+            fn_stack.append([indent, max(0, parens)])
+          else:
+            # [depth, body opened, signature parentheses still open]
+            parens = code_text.count("(") - code_text.count(")")
+            fn_stack.append([depth_before, False, max(0, parens)])
+        fn_code += len(fn_stack)
+        if is_fortran:
+          if fn_stack and fortran_end.match(code_text.strip()):
+            fn_stack.pop()
+        elif not is_py:
+          # Braces inside an open signature (struct parameter types) do not
+          # open the body.
+          sig_closed = is_fn
+          if fn_stack and not is_fn and fn_stack[-1][2] > 0:
+            fn_stack[-1][2] = max(
+                0, fn_stack[-1][2] + code_text.count("(") - code_text.count(")")
+            )
+            sig_closed = fn_stack[-1][2] == 0
+          for entry in fn_stack:
+            if entry[2] == 0:
+              entry[1] = entry[1] or brace_depth > entry[0]
+          # Close spans whose braces closed, and a span whose signature ended
+          # on this line with its whole body inline.
+          one_liner = sig_closed and (
+              is_one_line_fn(code_text) if is_fn
+              else has_inline_body(code_text)
+          )
+          while fn_stack:
+            top = fn_stack[-1]
+            if top[1] and brace_depth <= top[0]:
+              fn_stack.pop()
+            elif one_liner and not top[1] and top[2] == 0:
+              fn_stack.pop()
+              one_liner = False
+            else:
+              break
+
+        if is_go:
+          specs: list[str] = []
+          scan_text = code_text
+          spec_text = code_source.split("//", 1)[0]
+          open_match = import_open_go.match(spec_text)
+          if open_match:
+            spec_text = open_match.group(1)
+            in_import_block = True
+          elif in_import_block:
+            pass
+          elif re.match(r'import(?=[\s"`.])', spec_text):
+            # import "x"; code: one spec, then ordinary code.
+            specs = spec_text[len("import"):].split(";", 1)[:1]
+            scan_text = code_text.split(";", 1)[1] if ";" in code_text else ""
+          if in_import_block:
+            scan_text = ""
+            if ")" in spec_text:
+              spec_text = spec_text.split(")", 1)[0]
+              in_import_block = False
+              if ")" in code_text:
+                scan_text = code_text.split(")", 1)[1]
+            specs = spec_text.split(";")
+          for spec in specs:
+            spec = normalize_go_import_spec(spec.strip())
+            alias_match = unsafe_alias_go.match(spec)
+            if alias_match:
+              unsafe_aliases.add(alias_match.group(1) or "unsafe")
+            if unsafe_import_go.match(spec):
+              unsafe_usages += 1
+          if not specs or scan_text.strip():
+            if pending_selector and re.match(r"\s*\w", scan_text):
+              unsafe_usages += 1
+            unsafe_usages += sum(
+                1 for q in unsafe_ref_go.findall(scan_text) if q in unsafe_aliases
+            )
+            tail = re.search(r"\b(\w+)\s*\.\s*$", scan_text)
+            pending_selector = bool(tail and tail.group(1) in unsafe_aliases)
+        else:
           pattern = hazard_patterns.get(fpath.suffix.lower())
           if pattern is not None:
             hazards += len(pattern.findall(code_text))
@@ -589,9 +1024,8 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
       if total_code > 0
       else None
   )
-  avg_fn_loc = (
-      int(round(total_code / max(1, fn_count))) if total_code > 0 else None
-  )
+  # Round half up: 2.5 lines per function reports 3, not banker's 2.
+  avg_fn_loc = int(fn_code / fn_count + 0.5) if fn_count else None
   measured_nesting = (
       max(1, min(max_nesting, 15)) if num_files > 0 else None
   )
@@ -628,11 +1062,22 @@ def analyze_directory(root_dir: Path, is_go: bool) -> dict:
   }
 
 
+def check_quality_counts(args: argparse.Namespace) -> None:
+  """Reject negative lint or race counts; they would inflate the score."""
+  for flag, raw in (("--lint-warnings", args.lint_warnings),
+                    ("--race-failures", args.race_failures)):
+    if raw is not None and int(raw) < 0:
+      raise TelemetryError(f"{flag} must be at least 0.")
+
+
 def cmd_scan_codebase(args: argparse.Namespace) -> None:
   path = Path(args.telemetry)
   data = load_telemetry(path)
   target_dir = Path(args.dir)
   is_go = args.phase == "after"
+  if is_go and args.coverage_pct is not None:
+    finite_number(args.coverage_pct, "--coverage-pct", 0.0, 100.0)
+  check_quality_counts(args)
   stats = analyze_directory(target_dir, is_go=is_go)
 
   census = data.setdefault("census", {})
@@ -641,7 +1086,9 @@ def cmd_scan_codebase(args: argparse.Namespace) -> None:
 
   if is_go:
     if args.coverage_pct is not None:
-      stats["coverage_pct"] = round(float(args.coverage_pct), 1)
+      stats["coverage_pct"] = round(
+          finite_number(args.coverage_pct, "--coverage-pct", 0.0, 100.0), 1
+      )
     else:
       stats["coverage_pct"] = after_c.get("coverage_pct")
     if args.lint_warnings is not None:
@@ -695,8 +1142,15 @@ def cmd_log_opportunity(args: argparse.Namespace) -> None:
 def cmd_log_test_run(args: argparse.Namespace) -> None:
   path = Path(args.telemetry)
   data = load_telemetry(path)
+  counts = (args.total, args.passed, args.failed)
+  if min(counts) < 0 or args.passed + args.failed > args.total:
+    raise TelemetryError(
+        "--total, --passed, and --failed must be at least 0, and"
+        " --passed plus --failed must not exceed --total."
+    )
+  check_quality_counts(args)
   cov_val = (
-      round(float(args.coverage_pct), 1)
+      round(finite_number(args.coverage_pct, "--coverage-pct", 0.0, 100.0), 1)
       if args.coverage_pct is not None
       else None
   )
@@ -724,12 +1178,8 @@ def cmd_log_test_run(args: argparse.Namespace) -> None:
   data["test_iterations"] = runs
   after_c = data.setdefault("census", {}).setdefault("after", {})
   latest = runs[-1]
-  if latest.get("coverage_pct") is not None:
-    after_c["coverage_pct"] = latest["coverage_pct"]
-  if latest.get("lint_warnings") is not None:
-    after_c["lint_warnings"] = latest["lint_warnings"]
-  if latest.get("race_failures") is not None:
-    after_c["race_failures"] = latest["race_failures"]
+  for field in ("coverage_pct", "lint_warnings", "race_failures"):
+    after_c[field] = latest.get(field)
   save_telemetry(path, data)
   print(
       f"[telemetry] Logged test iteration #{args.iteration}:"
@@ -738,6 +1188,13 @@ def cmd_log_test_run(args: argparse.Namespace) -> None:
 
 
 def cmd_log_parity_run(args: argparse.Namespace) -> None:
+  if min(args.seeds_tested, args.seeds_passed) < 0 or (
+      args.seeds_passed > args.seeds_tested
+  ):
+    raise TelemetryError(
+        "--seeds-tested and --seeds-passed must be at least 0, and"
+        " --seeds-passed must not exceed --seeds-tested."
+    )
   path = Path(args.telemetry)
   data = load_telemetry(path)
   entry = {
@@ -763,14 +1220,20 @@ def cmd_log_parity_run(args: argparse.Namespace) -> None:
 def cmd_log_benchmark(args: argparse.Namespace) -> None:
   path = Path(args.telemetry)
   data = load_telemetry(path)
+  wall = float(args.wall_time_ms)
+  rss = float(args.peak_rss_mb)
+  if not (math.isfinite(wall) and wall > 0):
+    raise TelemetryError("--wall-time-ms must be a finite number greater than 0.")
+  if not (math.isfinite(rss) and rss >= 0):
+    raise TelemetryError("--peak-rss-mb must be a finite number of at least 0.")
   benches = data.setdefault("benchmarks", [])
   benches = [b for b in benches if b.get("stage") != args.stage]
 
   entry = {
       "stage": args.stage,
       "label": args.label or STAGE_LABELS.get(args.stage, args.stage),
-      "wall_time_ms": round(float(args.wall_time_ms), 2),
-      "peak_rss_mb": round(float(args.peak_rss_mb), 2),
+      "wall_time_ms": wall,
+      "peak_rss_mb": rss,
       "speedup": None,
       "notes": args.notes or "",
   }
@@ -787,8 +1250,8 @@ def cmd_log_benchmark(args: argparse.Namespace) -> None:
   for b in benches:
     b["speedup"] = (
         round(
-            max(0.001, float(base["wall_time_ms"]))
-            / max(0.001, float(b["wall_time_ms"])),
+            max(1e-9, float(base["wall_time_ms"]))
+            / max(1e-9, float(b["wall_time_ms"])),
             2,
         )
         if base
@@ -798,7 +1261,7 @@ def cmd_log_benchmark(args: argparse.Namespace) -> None:
   data["benchmarks"] = benches
   save_telemetry(path, data)
   print(
-      f"[telemetry] Logged benchmark '{args.stage}': {entry['wall_time_ms']} ms"
+      f"[telemetry] Logged benchmark '{args.stage}': {format_ms(wall)} ms"
       + (
           f" ({entry['speedup']}x)."
           if entry["speedup"] is not None
@@ -815,13 +1278,19 @@ def cmd_log_spotlight(args: argparse.Namespace) -> None:
     lpath = Path(args.legacy_code_file)
     if not lpath.exists():
       raise TelemetryError(f"Legacy spotlight code file not found: '{lpath}'")
-    legacy_code = lpath.read_text(encoding="utf-8", errors="ignore")
+    try:
+      legacy_code = lpath.read_text(encoding="utf-8", errors="ignore")
+    except OSError as exc:
+      raise TelemetryError(f"Unable to read '{lpath}': {exc}") from exc
   go_code = args.go_code or ""
   if args.go_code_file:
     gpath = Path(args.go_code_file)
     if not gpath.exists():
       raise TelemetryError(f"Go spotlight code file not found: '{gpath}'")
-    go_code = gpath.read_text(encoding="utf-8", errors="ignore")
+    try:
+      go_code = gpath.read_text(encoding="utf-8", errors="ignore")
+    except OSError as exc:
+      raise TelemetryError(f"Unable to read '{gpath}': {exc}") from exc
 
   data["spotlight"] = {
       "explanation": args.explanation,
@@ -861,16 +1330,14 @@ def compute_derived_metrics(data: dict) -> None:
   # 1. Time buckets (measured wall-clock time; 0 minutes when a bucket was not run)
   sec_map = data.get("_bucket_seconds", {})
   time_buckets = []
-  total_minutes = 0
+  total_seconds = 0.0
   active_buckets_count = 0
   for bkey, (blabel, bcolor) in BUCKET_META.items():
-    secs = float(sec_map.get(bkey, 0.0))
+    secs = max(0.0, float(sec_map.get(bkey, 0.0)))
     if secs > 0.0:
-      mins = max(1, int(round(secs / 60.0)))
       active_buckets_count += 1
-    else:
-      mins = 0
-    total_minutes += mins
+    mins = round(secs / 60.0, 4)
+    total_seconds += secs
     time_buckets.append({
         "bucket": bkey,
         "label": blabel,
@@ -878,9 +1345,10 @@ def compute_derived_metrics(data: dict) -> None:
         "color": bcolor,
     })
   data["time_buckets"] = time_buckets
+  total_minutes = int(round(total_seconds / 60.0))
 
   # 2. Measured Agent Execution Time (no synthetic human-effort multiplier)
-  total_ai_hours = round(total_minutes / 60.0, 2)
+  total_ai_hours = round(total_seconds / 3600.0, 2)
   data["roi"] = {
       "total_ai_minutes": total_minutes,
       "total_ai_hours": total_ai_hours,
@@ -900,43 +1368,56 @@ def compute_derived_metrics(data: dict) -> None:
   final_b = go_benches[-1] if go_benches else None
   has_benches = base_b is not None and final_b is not None
   if has_benches:
-    base_ms = max(0.001, float(base_b.get("wall_time_ms", 0.0)))
-    final_ms = max(0.001, float(final_b.get("wall_time_ms", 0.0)))
-    speedup = round(base_ms / final_ms, 2)
-    speed_before_score = clamp_score(100.0 / max(1.0, speedup), 0, 100)
+    base_ms = max(1e-9, float(base_b.get("wall_time_ms", 0.0)))
+    final_ms = max(1e-9, float(final_b.get("wall_time_ms", 0.0)))
+    # Compare and score on the unrounded ratio; round only for display.
+    raw_speedup = base_ms / final_ms
+    speedup = round(raw_speedup, 2)
+    # Before and after meet at 60 on break-even; any gain favors after.
+    speed_before_score = clamp_score(60.0 / max(1.0, raw_speedup), 0, 100)
     speed_after_score = clamp_score(
-        60.0 * speedup
-        if speedup < 1.0
-        else 60.0 + min(40.0, (speedup - 1.0) * 15.0),
+        60.0 * raw_speedup
+        if raw_speedup < 1.0
+        else 60.0 + min(40.0, (raw_speedup - 1.0) * 15.0),
         0,
         100,
     )
-    speed_before_label = f"{base_b['wall_time_ms']} ms (1.0x)"
-    speed_after_label = f"{final_b['wall_time_ms']} ms ({speedup:.2f}x)"
-    speed_delta = (
-        f"{speedup:.2f}x Faster"
-        if speedup >= 1.0
-        else f"{1.0 / max(speedup, 0.001):.2f}x Slower"
-    )
+    speed_before_label = f"{format_ms(base_b['wall_time_ms'])} ms (1.0x)"
+    speed_after_label = f"{format_ms(final_b['wall_time_ms'])} ms ({speedup:.2f}x)"
+    if raw_speedup > 1.0:
+      speed_delta = f"{raw_speedup:.2f}x Faster"
+    elif raw_speedup < 1.0:
+      speed_delta = f"{final_ms / base_ms:.2f}x Slower"
+    else:
+      speed_delta = "No Change"
 
-    rss_before = max(0.001, float(base_b.get("peak_rss_mb", 0.0)))
+    rss_before = float(base_b.get("peak_rss_mb", 0.0))
     rss_after = max(0.001, float(final_b.get("peak_rss_mb", 0.0)))
-    rss_drop_pct = round((1.0 - rss_after / rss_before) * 100.0, 1)
-    mem_before_score = clamp_score(100.0 - max(0.0, rss_drop_pct), 0, 100)
-    mem_after_score = clamp_score(70.0 + rss_drop_pct * 0.3, 0, 100)
     mem_before_label = f"{base_b['peak_rss_mb']} MB Peak RSS"
     mem_after_label = f"{final_b['peak_rss_mb']} MB Peak RSS"
-    mem_delta = (
-        f"-{rss_drop_pct:.1f}% RAM"
-        if rss_drop_pct >= 0
-        else f"+{abs(rss_drop_pct):.1f}% RAM"
+    rss_drop_pct = (
+        round((1.0 - rss_after / rss_before) * 100.0, 1) if rss_before > 0 else None
     )
+    mem_before_score = None
+    mem_after_score = None
+    if rss_drop_pct is None:
+      # A 0 MB baseline has no defined relative change.
+      mem_delta = "Not comparable (0 MB baseline)"
+    else:
+      mem_before_score = clamp_score(70.0 - max(0.0, rss_drop_pct) * 0.3, 0, 100)
+      mem_after_score = clamp_score(70.0 + rss_drop_pct * 0.3, 0, 100)
+      if rss_drop_pct > 0:
+        mem_delta = f"-{rss_drop_pct:.1f}% RAM"
+      elif rss_drop_pct < 0:
+        mem_delta = f"+{abs(rss_drop_pct):.1f}% RAM"
+      else:
+        mem_delta = "No Change"
 
     compute_saved_pct = int(round((1.0 - final_ms / base_ms) * 100.0))
     cost_before_score = None
     cost_after_score = clamp_score(50.0 + compute_saved_pct * 0.5, 0, 100)
     cost_before_label = "Not measured"
-    cost_after_label = f"{final_b['wall_time_ms']} ms per Workload Run"
+    cost_after_label = f"{format_ms(final_b['wall_time_ms'])} ms per Workload Run"
     cost_delta = (
         f"-{compute_saved_pct}% Workload Time"
         if compute_saved_pct >= 0
@@ -947,7 +1428,7 @@ def compute_derived_metrics(data: dict) -> None:
     speed_before_score = None
     speed_after_score = None
     speed_before_label = (
-        f"{base_b['wall_time_ms']} ms" if base_b else "Not measured"
+        f"{format_ms(base_b['wall_time_ms'])} ms" if base_b else "Not measured"
     )
     speed_after_label = "Not measured"
     speed_delta = "Not measured"
@@ -992,20 +1473,27 @@ def compute_derived_metrics(data: dict) -> None:
     safety_delta = "Not measured"
 
   parity_runs = data.get("parity_iterations") or []
-  if parity_runs:
-    last_p = parity_runs[-1]
-    seeds_t = max(1, int(last_p.get("seeds_tested", 0)))
+  last_p = parity_runs[-1] if parity_runs else {}
+  seeds_t = int(last_p.get("seeds_tested", 0))
+  if seeds_t > 0:
     seeds_p = int(last_p.get("seeds_passed", 0))
     parity_pct = round((seeds_p / seeds_t) * 100.0, 1)
     parity_before_score = None
     parity_after_score = clamp_score(parity_pct, 0, 100)
     parity_before_label = "Not measured"
     parity_after_label = f"{parity_pct}% across {seeds_t} Seeds"
-    parity_delta = f"{parity_pct}% Verified"
-    parity_expl = (
-        "Automated A/B differential harness verified output equivalence"
-        f" across {seeds_t} deterministic seeds."
-    )
+    if seeds_p == seeds_t:
+      parity_delta = f"{parity_pct}% Verified"
+      parity_expl = (
+          "Automated A/B differential harness verified output equivalence"
+          f" across {seeds_t} deterministic seeds."
+      )
+    else:
+      parity_delta = f"{parity_pct}% Matched"
+      parity_expl = (
+          f"Automated A/B differential harness matched {seeds_p} of"
+          f" {seeds_t} deterministic seeds; the rest diverged."
+      )
   else:
     parity_before_score = None
     parity_after_score = None
@@ -1013,8 +1501,8 @@ def compute_derived_metrics(data: dict) -> None:
     parity_after_label = "Not measured"
     parity_delta = "Not measured"
     parity_expl = (
-        "No A/B parity runs were logged. Run 'telemetry.py log-parity-run' to"
-        " record seed comparisons."
+        "No A/B parity run with at least one seed was logged. Run"
+        " 'telemetry.py log-parity-run' to record seed comparisons."
     )
 
   cov_raw = after_c.get("coverage_pct")
@@ -1025,15 +1513,25 @@ def compute_derived_metrics(data: dict) -> None:
     lint_w = int(lint_raw)
     race_f = int(race_raw) if race_raw is not None else 0
     qual_before_score = None
+    test_runs = data.get("test_iterations") or []
+    failed_t = int(test_runs[-1].get("failed") or 0) if test_runs else 0
     qual_after_score = clamp_score(
         cov_pct - lint_w * 3.0 - race_f * 10.0, 0, 100
     )
+    if failed_t > 0:
+      # A suite with failing tests cannot earn a passing quality grade.
+      qual_after_score = min(qual_after_score, 50)
+    if race_raw is None:
+      # An unrun race detector leaves the combined grade unmeasured.
+      qual_after_score = None
     qual_before_label = "Not measured"
     qual_after_label = f"{cov_pct}% Coverage"
     race_txt = (
         f" • {race_f} Races" if race_raw is not None else " • Race not run"
     )
     qual_delta = f"{lint_w} Lint{race_txt} • {cov_pct}% Cov"
+    if failed_t > 0:
+      qual_delta = f"{failed_t} Failed • {qual_delta}"
   else:
     qual_before_score = None
     qual_after_score = None
@@ -1251,17 +1749,36 @@ def render_infographic_from_template(tpl_path: Path, data: dict) -> str:
   """Render an interactive HTML infographic from infographic_template.html and telemetry dict."""
   try:
     html = tpl_path.read_text(encoding="utf-8")
+  except UnicodeDecodeError as exc:
+    raise TelemetryError(
+        f"Infographic template '{tpl_path}' is not UTF-8 encoded: {exc}."
+    ) from exc
   except OSError as exc:
     raise TelemetryError(
         f"Unable to read infographic template '{tpl_path}': {exc}"
     ) from exc
-  json_payload = json.dumps(data, indent=2).replace("</", "<\\/")
-  return html.replace('"__TELEMETRY_JSON_PLACEHOLDER__"', json_payload)
+  json_payload = (
+      json.dumps(data, indent=2)
+      .replace("<", "\\u003c")
+      .replace(">", "\\u003e")
+      .replace("&", "\\u0026")
+  )
+  marker = '"__TELEMETRY_JSON_PLACEHOLDER__"'
+  if html.count(marker) != 1:
+    raise TelemetryError(
+        f"Infographic template '{tpl_path}' must contain {marker} exactly once."
+    )
+  return html.replace(marker, json_payload)
 
 
 def cmd_render_infographic(args: argparse.Namespace) -> None:
   tpath = Path(args.telemetry)
   data = load_telemetry(tpath)
+  original_ledger = tpath.read_text(encoding="utf-8")
+  if Path(args.out).is_dir():
+    raise TelemetryError(
+        f"--out '{args.out}' is a directory; pass an HTML file path."
+    )
   if args.complete and not ((data.get("census") or {}).get("after") or {}).get("scanned"):
     raise TelemetryError("Run scan-codebase --phase after before rendering a completed report.")
   data["completed_at"] = (
@@ -1295,14 +1812,33 @@ def cmd_render_infographic(args: argparse.Namespace) -> None:
   html_out = render_infographic_from_template(tpl_path, data)
 
   out_path = Path(args.out)
+  for flag, other in (("--telemetry", tpath), ("--template", tpl_path)):
+    if out_path.resolve() == other.resolve() or (
+        out_path.exists() and other.exists() and out_path.samefile(other)
+    ):
+      raise TelemetryError(f"--out must differ from {flag}.")
+  # Stage the HTML, save the ledger, then publish, so a failed ledger save
+  # never leaves a report that disagrees with it.
+  tmp_name = None
   try:
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(html_out, encoding="utf-8")
+    tmp_name = stage_sibling(out_path, html_out)
+    save_telemetry(tpath, data)
+    try:
+      os.replace(tmp_name, out_path)
+    except OSError:
+      # Keep the ledger consistent with the report that is still published.
+      write_ledger_text(tpath, original_ledger)
+      raise
+    tmp_name = None
   except OSError as exc:
     raise TelemetryError(
-        f"Unable to write HTML infographic to '{out_path}': {exc}"
+        f"Unable to write HTML infographic to '{out_path}': {exc}. The ledger"
+        " may already be saved; re-run render-infographic to publish it."
     ) from exc
-  save_telemetry(tpath, data)
+  finally:
+    if tmp_name is not None:
+      Path(tmp_name).unlink(missing_ok=True)
   print(f"[telemetry] Rendered interactive HTML infographic to {out_path}")
 
 
@@ -1348,6 +1884,12 @@ def build_parser() -> argparse.ArgumentParser:
   )
   p_sb.add_argument("--telemetry", required=True)
   p_sb.add_argument("--bucket", required=True, choices=list(BUCKET_META.keys()))
+  p_sb.add_argument(
+      "--discard-active",
+      action="store_true",
+      help="Drop the active bucket's open interval instead of counting it"
+      " (use when resuming after an interrupted session)",
+  )
   p_sb.set_defaults(func=cmd_start_bucket)
 
   p_eb = sub.add_parser(

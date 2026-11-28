@@ -820,7 +820,9 @@
 
     // Format AI minutes strictly in compact H:MM format
     function formatAiDuration(totalMins) {
-      const m = Math.max(0, Math.round(Number(totalMins) || 0));
+      const raw = Math.max(0, Number(totalMins) || 0);
+      if (raw > 0 && raw < 0.5) return '<0:01';
+      const m = Math.round(raw);
       const hrs = Math.floor(m / 60);
       const mins = m % 60;
       return `${hrs}:${String(mins).padStart(2, '0')}`;
@@ -867,8 +869,19 @@
       if (!skipUrlUpdate && typeof window !== 'undefined' && window.history && window.history.replaceState && window.location) {
         const base = String(window.location.href || '').split('?')[0];
         const nextUrl = mode === 'all' ? base : `${base}?mode=${encodeURIComponent(mode)}`;
-        window.history.replaceState({ mode }, '', nextUrl);
+        try {
+          window.history.replaceState({ mode }, '', nextUrl);
+        } catch (e) {
+          // Sandboxed or file:// contexts can reject URL updates; the view still switches.
+        }
       }
+    }
+
+    // Two decimals, but keep two significant digits below 0.01 (matches telemetry.py format_ms).
+    function fmtMs(v) {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return String(v);
+      return (n === 0 || Math.abs(n) >= 0.01) ? String(Math.round(n * 100) / 100) : n.toPrecision(2);
     }
 
     function escapeHtml(v) {
@@ -951,12 +964,14 @@
       const goBenches = benches.filter(x => x.stage !== 'legacy_baseline');
       const finalBench = goBenches[goBenches.length - 1];
       if (baseBench && finalBench) {
-        const speedup = baseBench.wall_time_ms / Math.max(finalBench.wall_time_ms, 0.001);
+        const speedup = baseBench.wall_time_ms / Math.max(finalBench.wall_time_ms, 1e-9);
         // Below 1.0x the Go build is slower; never report a slowdown as "faster".
         const speedWord = speedup >= 1 ? 'faster' : 'slower';
-        const runtimeChangePct = (speedup >= 1 ? (1 - 1 / speedup) : (1 / Math.max(speedup, 0.001) - 1)) * 100;
+        const runtimeChangePct = (speedup >= 1
+          ? 1 - finalBench.wall_time_ms / baseBench.wall_time_ms
+          : finalBench.wall_time_ms / baseBench.wall_time_ms - 1) * 100;
         document.getElementById('hero-speedup').textContent = `${speedup.toFixed(2)}x`;
-        document.getElementById('hero-speed-sub').textContent = `${runtimeChangePct.toFixed(1)}% ${speedWord} (${baseBench.wall_time_ms} → ${finalBench.wall_time_ms} ms)`;
+        document.getElementById('hero-speed-sub').textContent = `${runtimeChangePct.toFixed(1)}% ${speedWord} (${fmtMs(baseBench.wall_time_ms)} → ${fmtMs(finalBench.wall_time_ms)} ms)`;
       } else {
         document.getElementById('hero-speedup').textContent = 'Not measured';
         document.getElementById('hero-speed-sub').textContent = 'Needs legacy_baseline and at least one Go stage';
@@ -981,7 +996,7 @@
       }
       if (hasBeforeHazards && hasAfterUnsafe) {
         if (Number(afterCensus.unsafe_usages) === 0) {
-          document.getElementById('hero-safety-sub').textContent = `Eliminated ${beforeCensus.hazards_count} legacy pointer/state hazards`;
+          document.getElementById('hero-safety-sub').textContent = `${beforeCensus.hazards_count} legacy hazards scanned • 0 Go unsafe/cgo usages`;
         } else {
           document.getElementById('hero-safety-sub').textContent = `${beforeCensus.hazards_count} legacy hazards → ${afterCensus.unsafe_usages} Go unsafe/cgo usages`;
         }
@@ -995,16 +1010,19 @@
       const covText = (afterCensus.coverage_pct !== null && afterCensus.coverage_pct !== undefined)
         ? `${afterCensus.coverage_pct}% coverage`
         : 'Coverage not measured';
-      if (parityRuns.length > 0) {
-        const lastParity = parityRuns[parityRuns.length - 1];
-        const parityPct = lastParity.seeds_tested > 0 ? ((lastParity.seeds_passed / lastParity.seeds_tested) * 100).toFixed(1) : '0.0';
+      const lastParity = parityRuns.length > 0 ? parityRuns[parityRuns.length - 1] : null;
+      if (lastParity && lastParity.seeds_tested > 0) {
+        const parityPct = ((lastParity.seeds_passed / lastParity.seeds_tested) * 100).toFixed(1);
         document.getElementById('hero-parity-seeds').textContent = `${lastParity.seeds_tested} Seeds`;
         document.getElementById('hero-parity').textContent = `${parityPct}%`;
-        document.getElementById('hero-parity-sub').textContent = `Verified within tolerance • ${covText}`;
+        const parityText = lastParity.seeds_passed === lastParity.seeds_tested
+          ? 'Verified within tolerance'
+          : `${lastParity.seeds_passed} of ${lastParity.seeds_tested} seeds matched`;
+        document.getElementById('hero-parity-sub').textContent = `${parityText} • ${covText}`;
       } else {
         document.getElementById('hero-parity-seeds').textContent = 'Unmeasured';
         document.getElementById('hero-parity').textContent = 'Not measured';
-        document.getElementById('hero-parity-sub').textContent = `No parity runs logged • ${covText}`;
+        document.getElementById('hero-parity-sub').textContent = `${lastParity ? 'Latest parity run tested 0 seeds' : 'No parity runs logged'} • ${covText}`;
       }
 
       // Measured Agent Time Pillar
@@ -1016,7 +1034,7 @@
       if (activeStages > 0) {
         document.getElementById('hero-total-time').textContent = formattedAiTime;
         document.getElementById('hero-roi-badge').textContent = `${activeStages}/${buckets.length || 6} Stages Timed`;
-        document.getElementById('hero-roi-sub').textContent = `${totalMins} min measured across task buckets`;
+        document.getElementById('hero-roi-sub').textContent = `${Math.round(totalMins)} min measured across task buckets`;
       } else {
         document.getElementById('hero-total-time').textContent = 'Not measured';
         document.getElementById('hero-roi-badge').textContent = 'Unmeasured';
@@ -1218,7 +1236,7 @@
       }
       testRuns.forEach(tr => {
         const passPct = tr.total > 0 ? ((tr.passed / tr.total) * 100).toFixed(1) : "0.0";
-        const isClean = tr.failed === 0;
+        const isClean = tr.passed > 0 && tr.failed === 0 && tr.lint_warnings === 0 && tr.race_failures === 0;
         const covDisplay = (tr.coverage_pct !== null && tr.coverage_pct !== undefined) ? `${tr.coverage_pct}%` : 'Not measured';
         const lintDisplay = (tr.lint_warnings !== null && tr.lint_warnings !== undefined) ? String(tr.lint_warnings) : 'Not measured';
         const raceDisplay = (tr.race_failures !== null && tr.race_failures !== undefined) ? String(tr.race_failures) : 'Not run';
@@ -1230,7 +1248,7 @@
               <span class="badge ${isClean ? 'badge-success' : 'badge-warning'}">Test Run #${escapeHtml(tr.iteration)}</span>
               <strong style="margin-left:6px;">${escapeHtml(tr.passed)}/${escapeHtml(tr.total)} Passed (${passPct}%) • ${escapeHtml(tr.failed)} Failed</strong>
             </div>
-            <span style="color:var(--text-secondary);">Coverage: <strong>${covDisplay}</strong> • Lint Warnings: <strong>${lintDisplay}</strong> • Data Races: <strong>${raceDisplay}</strong></span>
+            <span style="color:var(--text-secondary);">Coverage: <strong>${escapeHtml(covDisplay)}</strong> • Lint Warnings: <strong>${escapeHtml(lintDisplay)}</strong> • Data Races: <strong>${escapeHtml(raceDisplay)}</strong></span>
           </div>
           <div style="color:var(--text-secondary); margin-top:4px;"><strong>Diagnostic:</strong> ${escapeHtml(tr.failures_summary)}</div>
           <div style="color:var(--accent-success-text); margin-top:3px;"><strong>Self-Healing Action:</strong> ${escapeHtml(tr.fix_applied)}</div>
@@ -1241,10 +1259,10 @@
       // Chapter 4 Parity Iterations
       const parityEl = document.getElementById('parity-iterations-list');
       parityEl.innerHTML = '';
-      if (parityRuns.length > 0) {
-        const lp = parityRuns[parityRuns.length - 1];
-        const pct = lp.seeds_tested > 0 ? ((lp.seeds_passed / lp.seeds_tested) * 100).toFixed(1) : '0.0';
-        const parityClean = lp.seeds_tested > 0 && lp.seeds_passed === lp.seeds_tested;
+      if (lastParity && lastParity.seeds_tested > 0) {
+        const lp = lastParity;
+        const pct = ((lp.seeds_passed / lp.seeds_tested) * 100).toFixed(1);
+        const parityClean = lp.seeds_passed === lp.seeds_tested;
         document.getElementById('ch4-parity-badge').textContent = `${pct}% Output Parity`;
         document.getElementById('ch4-parity-badge').className = `badge ${parityClean ? 'badge-success' : 'badge-warning'}`;
       } else {
@@ -1252,7 +1270,7 @@
         document.getElementById('ch4-parity-badge').className = 'badge badge-warning';
       }
       parityRuns.forEach(pr => {
-        const isClean = pr.seeds_passed === pr.seeds_tested;
+        const isClean = pr.seeds_tested > 0 && pr.seeds_passed === pr.seeds_tested;
         const row = document.createElement('div');
         row.style.cssText = "background:var(--bg-subtle); border:1px solid var(--border-color); border-radius:12px; padding:14px; font-size:12.5px;";
         row.innerHTML = `
@@ -1295,7 +1313,7 @@
           <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px; font-size:12.5px; margin-bottom:5px;">
             <strong>${escapeHtml(b.label)}</strong>
             <div style="display:flex; align-items:center; gap:8px;">
-              <span class="mono" style="font-size:11.5px; color:var(--text-secondary);">${escapeHtml(b.wall_time_ms)} ms • ${escapeHtml(b.peak_rss_mb)} MB</span>
+              <span class="mono" style="font-size:11.5px; color:var(--text-secondary);">${escapeHtml(fmtMs(b.wall_time_ms))} ms • ${escapeHtml(fmtMs(b.peak_rss_mb))} MB</span>
               <span class="badge ${(b.speedup === null || b.speedup === undefined || b.speedup < 1) ? 'badge-warning' : (isFinal ? 'badge-success' : 'badge-primary')}">${(b.speedup === null || b.speedup === undefined) ? 'n/a' : `${Number(b.speedup).toFixed(2)}x`}</span>
             </div>
           </div>
